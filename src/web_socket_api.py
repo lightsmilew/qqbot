@@ -10,6 +10,7 @@ import http_api as http_api
 import tools as tl
 from session_manager import SessionManager
 from content_filter import ContentFilter
+from trigger_config import TriggerConfig
 from typing import List, Dict
 class WebSocketAPI:
     def __init__(self, uri, deepseek_api=None):
@@ -18,6 +19,31 @@ class WebSocketAPI:
         self.ds_api = ds_api.DeepSeekAPI(api_key=deepseek_api)
         self.session_manager = SessionManager()
         self.content_filter = ContentFilter()
+        self.trigger_config = TriggerConfig()
+        self.bot_card = '智能体'  # 默认群名片
+        self._initialize_bot_card()
+    
+    def _initialize_bot_card(self):
+        """初始化机器人的群名片"""
+        try:
+            # 尝试获取机器人的群名片
+            card = http_api.get_bot_card()
+            if card and card != '智能体':
+                self.bot_card = card
+        except Exception as e:
+            print(f"获取机器人群名片失败，使用默认值: {e}")
+    
+    def update_bot_card(self, group_id=None):
+        """动态更新机器人的群名片"""
+        try:
+            if group_id:
+                # 如果提供了群ID，尝试获取该群中的群名片
+                card = http_api.get_bot_card(group_id=group_id)           
+            self.bot_card = card
+            print(f"更新机器人群名片: {self.bot_card}")
+        except Exception as e:
+            print(f"更新机器人群名片失败: {e}")
+    
     async def connect(self):
         self.connection = await websockets.connect(self.uri)
 
@@ -99,11 +125,22 @@ class WebSocketAPI:
         
         # 调用DeepSeek API
         try:
-            reply_content = self.ds_api.send_message_with_session(
-                message=content,
-                session_messages=session_messages,
-                prompt_key="猫娘"
-            )
+            # 检查是否是主人浅笑
+            if str(user_id) == '1529182157':
+                # 为主人添加特殊提示词
+                custom_prompt = "我是你的主人浅笑"
+                reply_content = self.ds_api.send_message_with_session(
+                    message=content,
+                    session_messages=session_messages,
+                    prompt_key="猫娘",
+                    custom_prompt=custom_prompt
+                )
+            else:
+                reply_content = self.ds_api.send_message_with_session(
+                    message=content,
+                    session_messages=session_messages,
+                    prompt_key="猫娘"
+                )
             
             # 添加助手回复到会话
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
@@ -130,20 +167,19 @@ class WebSocketAPI:
             }
             await self.send(error_reply)
     async def handle_group_message(self,data):
-        # 只有@自己才回复
+        # 使用新的触发词配置系统
         self_id = data.get('self_id')
-        at_me = False
         content = ''
         image_urls = []
-        for seg in data.get('message', []):
-            if seg.get('type') == 'at' and str(seg.get('data', {}).get('qq')) == str(self_id):
-                at_me = True
+        message_segments = data.get('message', [])
+        
+        # 提取消息内容和图片
+        for seg in message_segments:
             if seg.get('type') == 'text':
                 content += seg.get('data', {}).get('text', '')
-                if "bot" in content or "我不是bot" in content:
-                    at_me = True
             if seg.get('type') == 'image':
                 image_urls.append(seg.get('data', {}).get('url', ''))
+        
         sender = data.get('sender', {})
         nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
         group_id = data.get('group_id')
@@ -167,15 +203,27 @@ class WebSocketAPI:
                 await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤喵~", group_id)
                 return
         
+        # 尝试动态更新机器人的群名片（如果群ID可用）
+        if group_id:
+            self.update_bot_card(group_id)
+        
+        # 使用当前的机器人群名片
+        bot_card = self.bot_card
+        
+        # 检查触发条件
+        trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, bot_card)
+        
         # 处理会话管理命令（不@也能触发，但只对特定用户生效）
-        # 增加“总结群聊消息”处理
-        if at_me and "总结" in content:
-            print(f"开始总结群聊[{group_name}({group_id})]消息...")
+        if trigger_results['command_trigger']:
+            print(f"处理会话管理命令: {content}")
+            await self.handle_session_command(sender.get('user_id'), content, nickname, group_id)
+            return
+        
+        # 处理总结群聊消息
+        if trigger_results['at_trigger'] and "总结" in content:
             response = http_api.get_group_msg_history(group_id, count=30)
-            print(f"历史消息获取成功：{response}")
             # 处理历史消息
-            history_message = tl.summary(response)
-            print("生成的总结消息：", history_message)
+            history_message = tl.extract_group_messages_for_summary(response)
             deepseek_response = self.ds_api.summarize_group_messages(history_message)
             send_group_message = {
                 "action": "send_group_msg",
@@ -185,13 +233,10 @@ class WebSocketAPI:
                 }
             }
             await self.send(send_group_message)
+            return  # 确保总结功能执行后直接返回，不继续执行后续逻辑
         
-        if content.startswith('/'):
-            print(f"处理会话管理命令: {content}")
-            await self.handle_session_command(sender.get('user_id'), content, nickname, group_id)
-            return
-        
-        if at_me:
+        # 检查是否应该触发机器人回复
+        if trigger_results['should_trigger']:
             
             # 添加用户消息到会话
             session_id = self.session_manager.add_user_message(
@@ -216,11 +261,22 @@ class WebSocketAPI:
             })
             
             try:
-                reply_content = self.ds_api.send_message_with_session(
-                    message=content,
-                    session_messages=session_messages,
-                    prompt_key="猫娘"
-                )
+                # 检查是否是主人浅笑
+                if str(sender.get('user_id')) == '1529182157':
+                    # 为主人添加特殊提示词
+                    custom_prompt = "我是你的主人浅笑"
+                    reply_content = self.ds_api.send_message_with_session(
+                        message=content,
+                        session_messages=session_messages,
+                        prompt_key="猫娘",
+                        custom_prompt=custom_prompt
+                    )
+                else:
+                    reply_content = self.ds_api.send_message_with_session(
+                        message=content,
+                        session_messages=session_messages,
+                        prompt_key="猫娘"
+                    )
                 
                 # 添加助手回复到会话
                 self.session_manager.add_assistant_message(session_id, sender.get('user_id'), reply_content)
@@ -280,26 +336,7 @@ class WebSocketAPI:
             cmd = parts[0].lower()
             
             if cmd == '/help':
-                help_text = """🐱 会话管理命令：
-/help - 显示帮助信息
-/clear - 清除当前会话
-/sessions - 查看会话列表
-/stats - 查看会话统计
-/search <关键词> - 搜索历史消息
-/new - 创建新会话
-
-🛡️ 内容过滤命令：
-/blacklist add <用户ID> [原因] - 添加用户到黑名单
-/blacklist remove <用户ID> - 从黑名单移除用户
-/blacklist list - 查看黑名单
-/word add <违禁词> [类型] [严重程度] - 添加违禁词
-/word remove <违禁词> - 移除违禁词
-/word list - 查看违禁词列表
-/violations [用户ID] - 查看违规记录
-/recalls [用户ID] [群号] - 查看撤回记录
-/filter stats - 查看过滤统计"""
-                
-                await self.send_reply(user_id, help_text, group_id)
+                await self.handle_help_command(user_id, parts, group_id)
                 
             elif cmd == '/clear':
                 success = self.session_manager.clear_session(user_id, group_id)
@@ -395,6 +432,14 @@ class WebSocketAPI:
                     await self.send_reply(user_id, stats_text, group_id)
                 else:
                     await self.send_reply(user_id, "使用 /filter stats 查看统计信息", group_id)
+            
+            # AI人格管理命令
+            elif cmd == '/persona':
+                await self.handle_persona_command(user_id, parts, group_id)
+                
+            # 触发词管理命令
+            elif cmd == '/trigger':
+                await self.handle_trigger_command(user_id, parts, group_id)
                 
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
@@ -628,3 +673,215 @@ class WebSocketAPI:
             
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list", group_id)
+    
+    async def handle_persona_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理AI人格命令"""
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/persona list/switch/current/smart", group_id)
+            return
+        
+        action = parts[1].lower()
+        
+        if action == 'list':
+            personas = self.ds_api.get_available_personas()
+            persona_text = "🤖 可用AI人格：\n"
+            for i, persona in enumerate(personas, 1):
+                persona_text += f"{i}. {persona}\n"
+            persona_text += "\n使用 /persona switch <人格名> 切换人格"
+            await self.send_reply(user_id, persona_text, group_id)
+            
+        elif action == 'switch':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "请提供人格名称，使用 /persona list 查看可用人格", group_id)
+                return
+            
+            persona_name = parts[2]
+            if self.ds_api.switch_persona(persona_name):
+                await self.send_reply(user_id, f"已切换到 {persona_name} 人格喵~", group_id)
+            else:
+                await self.send_reply(user_id, f"人格 '{persona_name}' 不存在，使用 /persona list 查看可用人格", group_id)
+                
+        elif action == 'current':
+            current_persona = self.ds_api.get_current_persona()
+            await self.send_reply(user_id, f"当前AI人格：{current_persona}", group_id)
+            
+            
+        else:
+            await self.send_reply(user_id, "未知操作，使用 list/switch/current", group_id)
+    
+    async def handle_help_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理帮助命令"""
+        if len(parts) == 1:
+            # 显示主帮助菜单
+            help_text = """🤖 QQ机器人帮助系统
+
+使用 /help <分类> 查看具体命令：
+
+📋 基础命令：
+/help session    - 会话管理命令
+/help filter     - 内容过滤命令  
+/help persona    - AI人格命令
+/help trigger    - 触发词管理命令
+/help data       - 数据查询命令
+/help all        - 显示所有命令
+
+💡 示例：
+/help session    # 查看会话管理命令
+/help trigger     # 查看触发词管理命令"""
+            
+            await self.send_reply(user_id, help_text, group_id)
+            
+        elif len(parts) == 2:
+            category = parts[1].lower()
+            
+            if category == 'session':
+                help_text = """🐱 会话管理命令：
+
+/clear                   # 清除当前会话
+/sessions                # 查看会话列表
+/stats                   # 查看会话统计
+/search <关键词>         # 搜索历史消息
+/new                     # 创建新会话
+
+💡 这些命令帮助您管理对话历史"""
+                
+            elif category == 'filter':
+                help_text = """🛡️ 内容过滤命令：
+
+黑名单管理：
+/blacklist add <用户ID> [原因]    # 添加用户到黑名单
+/blacklist remove <用户ID>        # 从黑名单移除用户
+/blacklist list                   # 查看黑名单
+
+违禁词管理：
+/word add <违禁词> [类型] [严重程度]  # 添加违禁词
+/word remove <违禁词>              # 移除违禁词
+/word list                        # 查看违禁词列表
+
+💡 类型：exact/contains/regex
+💡 严重程度：warning/mute/block"""
+                
+            elif category == 'persona':
+                help_text = """🤖 AI人格命令：
+
+/persona list                    # 查看可用人格
+/persona switch <人格名>         # 切换AI人格
+/persona current                 # 查看当前人格
+
+💡 可用人格：猫娘、礼貌助手、幽默助手、暴躁助手、专业助手"""
+                
+            elif category == 'data':
+                help_text = """📊 数据查询命令：
+
+/violations [用户ID]             # 查看违规记录
+/recalls [用户ID] [群号]        # 查看撤回记录
+/filter stats                   # 查看过滤统计
+
+💡 这些命令帮助您查看系统数据"""
+                
+            elif category == 'trigger':
+                help_text = """⚡ 触发词管理命令：
+
+/trigger add <触发词> [类型]     # 添加触发词
+/trigger remove <触发词> [类型]  # 移除触发词
+/trigger list                   # 查看触发词列表
+/trigger config <选项> <开/关>   # 配置触发选项
+/trigger info                   # 查看触发词信息
+/trigger update                 # 更新机器人群名片
+
+💡 类型：keyword
+💡 选项：at/keyword/command
+💡 默认配置：@触发 + 命令触发"""
+                
+            elif category == 'all':
+                help_text = """📋 所有命令列表：
+
+🐱 会话管理：
+/clear, /sessions, /stats, /search <关键词>, /new
+
+🛡️ 内容过滤：
+/blacklist add/remove/list, /word add/remove/list, /violations, /recalls, /filter stats
+
+🤖 AI人格：
+/persona list/switch/current
+
+⚡ 触发词管理：
+/trigger add/remove/list/config/info
+
+💡 使用 /help <分类> 查看详细说明"""
+                
+            else:
+                help_text = f"未知分类：{category}\n使用 /help 查看可用分类"
+            
+            await self.send_reply(user_id, help_text, group_id)
+            
+        else:
+            await self.send_reply(user_id, "使用方法：/help [分类]\n使用 /help 查看可用分类", group_id)
+    
+    async def handle_trigger_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理触发词管理命令"""
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/trigger add/remove/list/config/info", group_id)
+            return
+        
+        action = parts[1].lower()
+        
+        if action == 'add':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "请提供触发词", group_id)
+                return
+            
+            trigger_word = parts[2]
+            self.trigger_config.add_trigger_word(trigger_word)
+            await self.send_reply(user_id, f"已添加关键词触发词：{trigger_word}", group_id)
+                
+        elif action == 'remove':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "请提供触发词", group_id)
+                return
+            
+            trigger_word = parts[2]
+            self.trigger_config.remove_trigger_word(trigger_word)
+            await self.send_reply(user_id, f"已移除关键词触发词：{trigger_word}", group_id)
+                
+        elif action == 'list':
+            trigger_info = self.trigger_config.get_trigger_info()
+            await self.send_reply(user_id, trigger_info, group_id)
+            
+        elif action == 'config':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/trigger config <选项> <开/关>\n选项：at/keyword/command", group_id)
+                return
+            
+            option = parts[2].lower()
+            value = parts[3].lower() if len(parts) > 3 else 'on'
+            
+            if option == 'at':
+                self.trigger_config.enable_at_trigger = value in ['on', 'true', '1', '开', '启用']
+                await self.send_reply(user_id, f"@触发已{'启用' if self.trigger_config.enable_at_trigger else '禁用'}", group_id)
+            elif option == 'keyword':
+                self.trigger_config.enable_keyword_trigger = value in ['on', 'true', '1', '开', '启用']
+                await self.send_reply(user_id, f"关键词触发已{'启用' if self.trigger_config.enable_keyword_trigger else '禁用'}", group_id)
+            elif option == 'command':
+                self.trigger_config.enable_command_trigger = value in ['on', 'true', '1', '开', '启用']
+                await self.send_reply(user_id, f"命令触发已{'启用' if self.trigger_config.enable_command_trigger else '禁用'}", group_id)
+            else:
+                await self.send_reply(user_id, "未知选项，使用 at/keyword/command", group_id)
+                
+        elif action == 'info':
+            trigger_info = self.trigger_config.get_trigger_info()
+            await self.send_reply(user_id, trigger_info, group_id)
+            
+        elif action == 'update':
+            # 更新机器人群名片
+            if group_id:
+                success = self.update_bot_card(group_id)
+                if success:
+                    await self.send_reply(user_id, f"已更新机器人群名片: {self.bot_card}", group_id)
+                else:
+                    await self.send_reply(user_id, "群名片更新失败，请稍后再试", group_id)
+            else:
+                await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
+            
+        else:
+            await self.send_reply(user_id, "未知操作，使用 add/remove/list/config/info/update", group_id)
