@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+内容过滤和黑名单管理模块
+"""
+
+import re
+import sys
+import os
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+from typing import List, Dict, Optional, Tuple
+from data.database import DatabaseManager
+
+class ContentFilter:
+    def __init__(self, db_path: str = "qqbot_sessions.db"):
+        self.db = DatabaseManager(db_path)
+    
+    def check_user_blacklist(self, user_id: str, group_id: str = None) -> bool:
+        """检查用户是否在黑名单中"""
+        return self.db.is_blacklisted(user_id, group_id)
+    
+    def check_banned_words(self, content: str) -> List[Dict]:
+        """检查内容是否包含违禁词"""
+        return self.db.check_banned_words(content)
+    
+    def filter_content(self, user_id: str, content: str, group_id: str = None) -> Dict:
+        """
+        综合内容过滤
+        
+        Returns:
+            {
+                'allowed': bool,           # 是否允许通过
+                'reason': str,            # 拒绝原因
+                'severity': str,          # 严重程度
+                'matched_words': List,    # 匹配的违禁词
+                'action': str            # 建议操作
+            }
+        """
+        result = {
+            'allowed': True,
+            'reason': '',
+            'severity': 'info',
+            'matched_words': [],
+            'action': 'pass'
+        }
+        
+        # 检查黑名单
+        if self.check_user_blacklist(user_id, group_id):
+            result.update({
+                'allowed': False,
+                'reason': '用户已被加入黑名单',
+                'severity': 'block',
+                'action': 'ignore'
+            })
+            return result
+        
+        # 检查违禁词
+        banned_matches = self.check_banned_words(content)
+        if banned_matches:
+            result['matched_words'] = [match['word'] for match in banned_matches]
+            
+            # 获取最高严重程度
+            severities = [match['severity'] for match in banned_matches]
+            if 'block' in severities:
+                result.update({
+                    'allowed': False,
+                    'reason': f'包含违禁词: {", ".join(result["matched_words"])}',
+                    'severity': 'block',
+                    'action': 'ignore'
+                })
+            elif 'mute' in severities:
+                result.update({
+                    'allowed': False,
+                    'reason': f'包含敏感词: {", ".join(result["matched_words"])}',
+                    'severity': 'mute',
+                    'action': 'warn'
+                })
+            else:  # warning
+                result.update({
+                    'allowed': True,
+                    'reason': f'包含警告词: {", ".join(result["matched_words"])}',
+                    'severity': 'warning',
+                    'action': 'monitor'
+                })
+        
+        return result
+    
+    def record_violation(self, user_id: str, group_id: str, content: str, 
+                       violation_type: str, matched_word: str = "", severity: str = "warning"):
+        """记录违规行为"""
+        self.db.record_violation(user_id, group_id, violation_type, content, matched_word, severity)
+    
+    def add_to_blacklist(self, user_id: str, group_id: str = None, reason: str = "", added_by: str = ""):
+        """添加用户到黑名单"""
+        self.db.add_to_blacklist(user_id, group_id, reason, added_by)
+    
+    def remove_from_blacklist(self, user_id: str, group_id: str = None):
+        """从黑名单移除用户"""
+        self.db.remove_from_blacklist(user_id, group_id)
+    
+    def get_blacklist(self, group_id: str = None) -> List[Dict]:
+        """获取黑名单列表"""
+        return self.db.get_blacklist(group_id)
+    
+    def add_banned_word(self, word: str, word_type: str = 'contains', 
+                       severity: str = 'warning', added_by: str = ""):
+        """添加违禁词"""
+        self.db.add_banned_word(word, word_type, severity, added_by)
+    
+    def remove_banned_word(self, word: str):
+        """移除违禁词"""
+        self.db.remove_banned_word(word)
+    
+    def get_banned_words(self) -> List[Dict]:
+        """获取违禁词列表"""
+        return self.db.get_banned_words()
+    
+    def get_violations(self, user_id: str = None, group_id: str = None, limit: int = 50) -> List[Dict]:
+        """获取违规记录"""
+        return self.db.get_violations(user_id, group_id, limit)
+    
+    def get_user_violation_stats(self, user_id: str, group_id: str = None) -> Dict:
+        """获取用户违规统计"""
+        violations = self.get_violations(user_id, group_id, 1000)
+        
+        stats = {
+            'total_violations': len(violations),
+            'banned_word_violations': len([v for v in violations if v['violation_type'] == 'banned_word']),
+            'blacklist_violations': len([v for v in violations if v['violation_type'] == 'blacklist']),
+            'severity_counts': {
+                'warning': len([v for v in violations if v['severity'] == 'warning']),
+                'mute': len([v for v in violations if v['severity'] == 'mute']),
+                'block': len([v for v in violations if v['severity'] == 'block'])
+            },
+            'recent_violations': violations[:10]  # 最近10条违规记录
+        }
+        
+        return stats
+    
+    def auto_blacklist_user(self, user_id: str, group_id: str = None, 
+                          violation_threshold: int = 5, severity_threshold: str = 'mute'):
+        """根据违规记录自动拉黑用户"""
+        stats = self.get_user_violation_stats(user_id, group_id)
+        
+        # 检查是否达到拉黑条件
+        should_blacklist = False
+        reason = ""
+        
+        if stats['total_violations'] >= violation_threshold:
+            should_blacklist = True
+            reason = f"违规次数过多({stats['total_violations']}次)"
+        elif stats['severity_counts']['block'] >= 2:
+            should_blacklist = True
+            reason = f"严重违规次数过多({stats['severity_counts']['block']}次)"
+        elif stats['severity_counts']['mute'] >= 5:
+            should_blacklist = True
+            reason = f"敏感词违规次数过多({stats['severity_counts']['mute']}次)"
+        
+        if should_blacklist:
+            self.add_to_blacklist(user_id, group_id, reason, "system")
+            return True, reason
+        
+        return False, ""
+    
+    def get_filter_stats(self) -> Dict:
+        """获取过滤统计信息"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            # 黑名单统计
+            cursor.execute("SELECT COUNT(*) FROM blacklist WHERE is_active = 1")
+            blacklist_count = cursor.fetchone()[0]
+            
+            # 违禁词统计
+            cursor.execute("SELECT COUNT(*) FROM banned_words WHERE is_active = 1")
+            banned_words_count = cursor.fetchone()[0]
+            
+            # 违规记录统计
+            cursor.execute("SELECT COUNT(*) FROM violations")
+            violations_count = cursor.fetchone()[0]
+            
+            # 今日违规统计
+            cursor.execute("""
+                SELECT COUNT(*) FROM violations 
+                WHERE date(created_at) = date('now')
+            """)
+            today_violations = cursor.fetchone()[0]
+            
+            return {
+                'blacklist_count': blacklist_count,
+                'banned_words_count': banned_words_count,
+                'total_violations': violations_count,
+                'today_violations': today_violations
+            }

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+数据库维护脚本
+用于清理旧数据、备份数据库等操作
+"""
+
+import os
+import shutil
+import sys
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from datetime import datetime
+from database import DatabaseManager
+from session_manager import SessionManager
+
+def backup_database(db_path: str = "qqbot_sessions.db"):
+    """备份数据库"""
+    if not os.path.exists(db_path):
+        print("数据库文件不存在")
+        return False
+    
+    backup_name = f"qqbot_sessions_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+    shutil.copy2(db_path, backup_name)
+    print(f"数据库已备份到: {backup_name}")
+    return True
+
+def cleanup_old_data(days: int = 30):
+    """清理旧数据"""
+    session_manager = SessionManager()
+    session_manager.cleanup_old_data(days)
+    print(f"已清理{days}天前的旧数据")
+
+def show_database_stats():
+    """显示数据库统计信息"""
+    db = DatabaseManager()
+    
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        
+        # 用户统计
+        cursor.execute("SELECT COUNT(*) FROM users")
+        user_count = cursor.fetchone()[0]
+        
+        # 会话统计
+        cursor.execute("SELECT COUNT(*) FROM sessions")
+        session_count = cursor.fetchone()[0]
+        
+        cursor.execute("SELECT COUNT(*) FROM sessions WHERE is_active = 1")
+        active_session_count = cursor.fetchone()[0]
+        
+        # 消息统计
+        cursor.execute("SELECT COUNT(*) FROM messages")
+        message_count = cursor.fetchone()[0]
+        
+        # 数据库大小
+        db_size = os.path.getsize("qqbot_sessions.db") if os.path.exists("qqbot_sessions.db") else 0
+        db_size_mb = db_size / (1024 * 1024)
+        
+        print("📊 数据库统计信息：")
+        print(f"用户数量: {user_count}")
+        print(f"总会话数: {session_count}")
+        print(f"活跃会话: {active_session_count}")
+        print(f"总消息数: {message_count}")
+        print(f"数据库大小: {db_size_mb:.2f} MB")
+
+def export_user_data(user_id: str):
+    """导出用户数据"""
+    session_manager = SessionManager()
+    
+    # 获取用户会话
+    sessions = session_manager.get_user_sessions(user_id, 100)
+    
+    if not sessions:
+        print(f"用户 {user_id} 没有会话记录")
+        return
+    
+    # 导出每个会话
+    export_data = {
+        'user_id': user_id,
+        'export_time': datetime.now().isoformat(),
+        'sessions': []
+    }
+    
+    for session in sessions:
+        session_data = session_manager.export_session(session['session_id'])
+        export_data['sessions'].append(session_data)
+    
+    # 保存到文件
+    import json
+    filename = f"user_{user_id}_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    with open(filename, 'w', encoding='utf-8') as f:
+        json.dump(export_data, f, ensure_ascii=False, indent=2)
+    
+    print(f"用户数据已导出到: {filename}")
+
+def main():
+    """主函数"""
+    print("🐱 QQ机器人数据库维护工具")
+    print("1. 显示数据库统计")
+    print("2. 备份数据库")
+    print("3. 清理旧数据")
+    print("4. 导出用户数据")
+    print("5. 退出")
+    
+    while True:
+        try:
+            choice = input("\n请选择操作 (1-5): ").strip()
+            
+            if choice == '1':
+                show_database_stats()
+            elif choice == '2':
+                backup_database()
+            elif choice == '3':
+                days = input("请输入清理天数 (默认30天): ").strip()
+                days = int(days) if days.isdigit() else 30
+                cleanup_old_data(days)
+            elif choice == '4':
+                user_id = input("请输入用户ID: ").strip()
+                if user_id:
+                    export_user_data(user_id)
+            elif choice == '5':
+                print("再见喵~")
+                break
+            else:
+                print("无效选择，请重新输入")
+                
+        except KeyboardInterrupt:
+            print("\n\n再见喵~")
+            break
+        except Exception as e:
+            print(f"操作失败: {e}")
+
+if __name__ == "__main__":
+    main()

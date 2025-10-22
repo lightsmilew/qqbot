@@ -1,0 +1,453 @@
+import sqlite3
+import json
+from datetime import datetime
+from typing import List, Dict, Optional, Tuple
+import os
+
+class DatabaseManager:
+    def __init__(self, db_path: str = "qqbot_sessions.db"):
+        self.db_path = db_path
+        self.init_database()
+    
+    def init_database(self):
+        """初始化数据库，创建必要的表"""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            
+            # 创建用户表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY,
+                    nickname TEXT,
+                    card TEXT,
+                    group_id TEXT,
+                    group_name TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            
+            # 创建会话表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    group_id TEXT,
+                    session_type TEXT CHECK(session_type IN ('private', 'group')),
+                    context TEXT,  -- 存储会话上下文的JSON
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_active BOOLEAN DEFAULT 1,
+                    FOREIGN KEY (user_id) REFERENCES users (user_id)
+                )
+            ''')
+            
+            # 创建消息表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS messages (
+                    message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    user_id TEXT,
+                    role TEXT CHECK(role IN ('user', 'assistant', 'system')),
+                    content TEXT,
+                    message_type TEXT DEFAULT 'text',
+                    image_urls TEXT,  -- 存储图片URL的JSON数组
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (session_id) REFERENCES sessions (session_id),
+                    FOREIGN KEY (user_id) REFERENCES users (user_id)
+                )
+            ''')
+            
+            # 创建黑名单表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS blacklist (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT,
+                    group_id TEXT,
+                    reason TEXT,
+                    added_by TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_active BOOLEAN DEFAULT 1
+                )
+            ''')
+            
+            # 创建违禁词表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS banned_words (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    word TEXT UNIQUE,
+                    word_type TEXT CHECK(word_type IN ('exact', 'contains', 'regex')),
+                    severity TEXT CHECK(severity IN ('warning', 'block', 'mute')),
+                    added_by TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_active BOOLEAN DEFAULT 1
+                )
+            ''')
+            
+            # 创建违规记录表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS violations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT,
+                    group_id TEXT,
+                    violation_type TEXT CHECK(violation_type IN ('blacklist', 'banned_word')),
+                    content TEXT,
+                    matched_word TEXT,
+                    severity TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            
+            # 创建索引
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions(group_id)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_user_id ON blacklist(user_id)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_group_id ON blacklist(group_id)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_words_word ON banned_words(word)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_violations_user_id ON violations(user_id)')
+            
+            conn.commit()
+    
+    def get_connection(self):
+        """获取数据库连接"""
+        return sqlite3.connect(self.db_path)
+    
+    def upsert_user(self, user_id: str, nickname: str = None, card: str = None, 
+                   group_id: str = None, group_name: str = None):
+        """插入或更新用户信息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR REPLACE INTO users 
+                (user_id, nickname, card, group_id, group_name, updated_at)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ''', (user_id, nickname, card, group_id, group_name))
+            conn.commit()
+    
+    def create_session(self, user_id: str, group_id: str = None, 
+                      session_type: str = 'private') -> str:
+        """创建新会话"""
+        import uuid
+        session_id = str(uuid.uuid4())
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            # 将同一用户的其他会话设为非活跃
+            cursor.execute('''
+                UPDATE sessions SET is_active = 0, updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = ? AND group_id = ?
+            ''', (user_id, group_id or ''))
+            
+            # 创建新会话
+            cursor.execute('''
+                INSERT INTO sessions 
+                (session_id, user_id, group_id, session_type, context, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ''', (session_id, user_id, group_id, session_type, '{}'))
+            conn.commit()
+        
+        return session_id
+    
+    def get_active_session(self, user_id: str, group_id: str = None) -> Optional[str]:
+        """获取用户的活跃会话ID"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT session_id FROM sessions 
+                WHERE user_id = ? AND group_id = ? AND is_active = 1
+                ORDER BY updated_at DESC LIMIT 1
+            ''', (user_id, group_id or ''))
+            result = cursor.fetchone()
+            return result[0] if result else None
+    
+    def add_message(self, session_id: str, user_id: str, role: str, content: str,
+                   message_type: str = 'text', image_urls: List[str] = None):
+        """添加消息到会话"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO messages 
+                (session_id, user_id, role, content, message_type, image_urls, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ''', (session_id, user_id, role, content, message_type, 
+                  json.dumps(image_urls or [])))
+            
+            # 更新会话的更新时间
+            cursor.execute('''
+                UPDATE sessions SET updated_at = CURRENT_TIMESTAMP
+                WHERE session_id = ?
+            ''', (session_id,))
+            conn.commit()
+    
+    def get_session_messages(self, session_id: str, limit: int = 20) -> List[Dict]:
+        """获取会话消息历史"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT role, content, message_type, image_urls, created_at
+                FROM messages 
+                WHERE session_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+            ''', (session_id, limit))
+            
+            messages = []
+            for row in cursor.fetchall():
+                messages.append({
+                    'role': row[0],
+                    'content': row[1],
+                    'message_type': row[2],
+                    'image_urls': json.loads(row[3]) if row[3] else [],
+                    'created_at': row[4]
+                })
+            
+            return list(reversed(messages))  # 按时间正序返回
+    
+    def get_session_context(self, session_id: str) -> Dict:
+        """获取会话上下文"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT context FROM sessions WHERE session_id = ?
+            ''', (session_id,))
+            result = cursor.fetchone()
+            return json.loads(result[0]) if result and result[0] else {}
+    
+    def update_session_context(self, session_id: str, context: Dict):
+        """更新会话上下文"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE sessions SET context = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE session_id = ?
+            ''', (json.dumps(context), session_id))
+            conn.commit()
+    
+    def clear_session(self, session_id: str):
+        """清除会话消息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM messages WHERE session_id = ?', (session_id,))
+            cursor.execute('''
+                UPDATE sessions SET context = '{}', updated_at = CURRENT_TIMESTAMP
+                WHERE session_id = ?
+            ''', (session_id,))
+            conn.commit()
+    
+    def get_user_sessions(self, user_id: str, limit: int = 10) -> List[Dict]:
+        """获取用户的会话列表"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT s.session_id, s.group_id, s.session_type, s.created_at, s.updated_at,
+                       COUNT(m.message_id) as message_count
+                FROM sessions s
+                LEFT JOIN messages m ON s.session_id = m.session_id
+                WHERE s.user_id = ?
+                GROUP BY s.session_id
+                ORDER BY s.updated_at DESC
+                LIMIT ?
+            ''', (user_id, limit))
+            
+            sessions = []
+            for row in cursor.fetchall():
+                sessions.append({
+                    'session_id': row[0],
+                    'group_id': row[1],
+                    'session_type': row[2],
+                    'created_at': row[3],
+                    'updated_at': row[4],
+                    'message_count': row[5]
+                })
+            return sessions
+    
+    def cleanup_old_sessions(self, days: int = 30):
+        """清理旧会话（超过指定天数的非活跃会话）"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                DELETE FROM sessions 
+                WHERE updated_at < datetime('now', '-{} days') AND is_active = 0
+            '''.format(days))
+            conn.commit()
+    
+    # 黑名单管理方法
+    def add_to_blacklist(self, user_id: str, group_id: str = None, reason: str = "", added_by: str = ""):
+        """添加用户到黑名单"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO blacklist (user_id, group_id, reason, added_by, created_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ''', (user_id, group_id, reason, added_by))
+            conn.commit()
+    
+    def remove_from_blacklist(self, user_id: str, group_id: str = None):
+        """从黑名单移除用户"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE blacklist SET is_active = 0 
+                WHERE user_id = ? AND group_id = ?
+            ''', (user_id, group_id or ''))
+            conn.commit()
+    
+    def is_blacklisted(self, user_id: str, group_id: str = None) -> bool:
+        """检查用户是否在黑名单中"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT COUNT(*) FROM blacklist 
+                WHERE user_id = ? AND group_id = ? AND is_active = 1
+            ''', (user_id, group_id or ''))
+            return cursor.fetchone()[0] > 0
+    
+    def get_blacklist(self, group_id: str = None) -> List[Dict]:
+        """获取黑名单列表"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT user_id, group_id, reason, added_by, created_at
+                FROM blacklist 
+                WHERE group_id = ? AND is_active = 1
+                ORDER BY created_at DESC
+            ''', (group_id or '',))
+            
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    'user_id': row[0],
+                    'group_id': row[1],
+                    'reason': row[2],
+                    'added_by': row[3],
+                    'created_at': row[4]
+                })
+            return results
+    
+    # 违禁词管理方法
+    def add_banned_word(self, word: str, word_type: str = 'contains', 
+                        severity: str = 'warning', added_by: str = ""):
+        """添加违禁词"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR REPLACE INTO banned_words 
+                (word, word_type, severity, added_by, created_at, is_active)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, 1)
+            ''', (word, word_type, severity, added_by))
+            conn.commit()
+    
+    def remove_banned_word(self, word: str):
+        """移除违禁词"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE banned_words SET is_active = 0 WHERE word = ?
+            ''', (word,))
+            conn.commit()
+    
+    def get_banned_words(self) -> List[Dict]:
+        """获取违禁词列表"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT word, word_type, severity, added_by, created_at
+                FROM banned_words 
+                WHERE is_active = 1
+                ORDER BY created_at DESC
+            ''')
+            
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    'word': row[0],
+                    'word_type': row[1],
+                    'severity': row[2],
+                    'added_by': row[3],
+                    'created_at': row[4]
+                })
+            return results
+    
+    def check_banned_words(self, content: str) -> List[Dict]:
+        """检查内容是否包含违禁词"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT word, word_type, severity FROM banned_words 
+                WHERE is_active = 1
+            ''')
+            
+            matches = []
+            for row in cursor.fetchall():
+                word, word_type, severity = row
+                
+                if word_type == 'exact' and word.lower() == content.lower():
+                    matches.append({'word': word, 'severity': severity})
+                elif word_type == 'contains' and word.lower() in content.lower():
+                    matches.append({'word': word, 'severity': severity})
+                elif word_type == 'regex':
+                    import re
+                    if re.search(word, content, re.IGNORECASE):
+                        matches.append({'word': word, 'severity': severity})
+            
+            return matches
+    
+    def record_violation(self, user_id: str, group_id: str, violation_type: str, 
+                        content: str, matched_word: str = "", severity: str = "warning"):
+        """记录违规行为"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO violations 
+                (user_id, group_id, violation_type, content, matched_word, severity, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ''', (user_id, group_id, violation_type, content, matched_word, severity))
+            conn.commit()
+    
+    def get_violations(self, user_id: str = None, group_id: str = None, limit: int = 50) -> List[Dict]:
+        """获取违规记录"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            if user_id:
+                cursor.execute('''
+                    SELECT user_id, group_id, violation_type, content, matched_word, 
+                           severity, created_at
+                    FROM violations 
+                    WHERE user_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                ''', (user_id, limit))
+            elif group_id:
+                cursor.execute('''
+                    SELECT user_id, group_id, violation_type, content, matched_word, 
+                           severity, created_at
+                    FROM violations 
+                    WHERE group_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                ''', (group_id, limit))
+            else:
+                cursor.execute('''
+                    SELECT user_id, group_id, violation_type, content, matched_word, 
+                           severity, created_at
+                    FROM violations 
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                ''', (limit,))
+            
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    'user_id': row[0],
+                    'group_id': row[1],
+                    'violation_type': row[2],
+                    'content': row[3],
+                    'matched_word': row[4],
+                    'severity': row[5],
+                    'created_at': row[6]
+                })
+            return results
