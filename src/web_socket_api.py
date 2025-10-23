@@ -101,11 +101,18 @@ class WebSocketAPI:
         image_urls = []
         
         # 提取消息内容和图片
+        self_id = data.get('self_id')
         for seg in data.get('message', []):
             if seg.get('type') == 'text':
                 content += seg.get('data', {}).get('text', '')
             elif seg.get('type') == 'image':
                 image_urls.append(seg.get('data', {}).get('url', ''))
+            elif seg.get('type') == 'at':
+                # 处理@消息（私聊中较少见，但保持一致性）
+                at_qq = seg.get('data', {}).get('qq', '')
+                if at_qq and str(at_qq) != str(self_id):
+                    # 私聊中直接使用QQ号，因为没有群名片
+                    content += f"@{at_qq} "
         
         print(f"[私聊] {nickname}：{content}")
         
@@ -229,8 +236,27 @@ class WebSocketAPI:
         for seg in message_segments:
             if seg.get('type') == 'text':
                 content += seg.get('data', {}).get('text', '')
-            if seg.get('type') == 'image':
+            elif seg.get('type') == 'image':
                 image_urls.append(seg.get('data', {}).get('url', ''))
+            elif seg.get('type') == 'at':
+                # 处理@消息
+                at_qq = seg.get('data', {}).get('qq', '')
+                if at_qq and str(at_qq) != str(self_id):
+                    # 如果@的不是机器人自己，获取群名片并添加到消息内容中
+                    try:
+                        group_id = data.get('group_id')
+                        member_info = http_api.get_group_member_info(group_id, at_qq)
+                        if member_info:
+                            # 优先使用群名片，其次使用昵称
+                            display_name = member_info.get('card') or member_info.get('nickname') or f"@{at_qq}"
+                            content += f"@{display_name} "
+                        else:
+                            # 如果获取失败，使用QQ号
+                            content += f"@{at_qq} "
+                    except Exception as e:
+                        # 如果获取群成员信息失败，使用QQ号
+                        print(f"获取群成员信息失败: {e}")
+                        content += f"@{at_qq} "
         
         sender = data.get('sender', {})
         nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
@@ -949,13 +975,13 @@ class WebSocketAPI:
 /persona switch <人格名>         # 切换AI人格
 /persona current                 # 查看当前人格
 
-💡 可用人格：猫娘、礼貌助手、幽默助手、暴躁助手、专业助手"""
+💡 可用人格：猫娘、专业助手、御姐、柯南"""
                 
             elif category == 'data':
                 help_text = """📊 数据查询命令：
 
 /violations [用户ID]             # 查看违规记录
-/recalls [用户ID] [群号]        # 查看撤回记录
+/recalls [用户ID] [群号]         # 查看撤回记录
 /filter stats                   # 查看过滤统计
 
 💡 这些命令帮助您查看系统数据"""

@@ -144,10 +144,11 @@ class DatabaseManager:
             conn.commit()
             
             # 初始化违禁图片数据库
-            self.initialize_banned_images()
+            banned_images_total = self.initialize_banned_images()
             
             # 初始化管理员群聊数据库
-            self.initialize_admin_groups()
+            admin_groups_total = self.initialize_admin_groups()
+            
             
             # 标记为已初始化
             self._initialized = True
@@ -175,9 +176,7 @@ class DatabaseManager:
             }
         ]
         
-        
         # 添加违禁图片到数据库
-        success_count = 0
         for img in default_banned_images:
             try:
                 # 检查是否已存在
@@ -188,15 +187,12 @@ class DatabaseManager:
                         severity=img['severity'],
                         added_by=img['added_by']
                     )
-                    success_count += 1
             except Exception as e:
                 print(f"❌ 添加失败 {img['image_file']}: {e}")
-
         
-        all_banned = self.get_all_banned_images()
-        
-        print(f"\n✅ 违禁图片数据库初始化完成！数据库中共有 {len(all_banned)} 张违禁图片")
-        return success_count
+        # 返回数据库中的总数据行数
+        total_count = len(self.get_all_banned_images())
+        return total_count
     
     def initialize_admin_groups(self):
         """初始化管理员群聊数据库，添加默认的管理员群聊"""
@@ -223,7 +219,6 @@ class DatabaseManager:
             ]
         
         # 添加管理员群聊到数据库
-        success_count = 0
         for group in default_admin_groups:
             try:
                 # 检查是否已存在
@@ -233,14 +228,12 @@ class DatabaseManager:
                         group_name=group['group_name'],
                         added_by=group['added_by']
                     )
-                    success_count += 1
             except Exception as e:
                 print(f"❌ 添加管理员群聊失败 {group['group_id']}: {e}")
         
-        all_admin_groups = self.get_all_admin_groups()
-        
-        print(f"\n✅ 管理员群聊数据库初始化完成！数据库中共有 {len(all_admin_groups)} 个管理员群聊")
-        return success_count
+        # 返回数据库中的总数据行数
+        total_count = len(self.get_all_admin_groups())
+        return total_count
     
     def add_admin_group(self, group_id: str, group_name: str = None, added_by: str = "system"):
         """添加管理员群聊"""

@@ -17,6 +17,10 @@ MASTER_USER_ID = "1529182157"  # 主人账号ID，可以修改为其他账号
 DEFAULT_BOT_CARD = "浅笑"  # 默认群名片
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
+# 人格配置
+AVAILABLE_PERSONAS = ["猫娘", "专业助手", "御姐", "柯南"]  # 可用人格列表
+DEFAULT_PERSONA = "御姐"  # 默认人格
+
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
 

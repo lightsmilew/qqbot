@@ -73,16 +73,36 @@ def initialize_group_cards():
     group_cards = {}
     for group in groups:
         group_id = str(group.get('group_id', ''))
-        group_name = group.get('group_name', '未知群')
         
         if group_id:
             try:
                 # 获取该群的机器人群名片
                 card = get_bot_card(group_id)
                 group_cards[group_id] = card
-                print(f"✅ 群 {group_name}({group_id}): {card}")
             except Exception as e:
-                print(f"❌ 群 {group_name}({group_id}) 群名片获取失败: {e}")
                 group_cards[group_id] = '智能体'
     
     return group_cards
+
+def get_group_member_info(group_id, user_id, no_cache=True):
+    """获取群成员信息"""
+    url = f"{BASE_URL}/get_group_member_info"
+    payload = json.dumps({
+        "group_id": group_id,
+        "user_id": user_id,
+        "no_cache": no_cache
+    })
+    headers = {
+        'Content-Type': 'application/json'
+    }
+    try:
+        response = requests.request("POST", url, headers=headers, data=payload)
+        result = response.json()
+        if result.get('status') == 'ok':
+            return result.get('data', {})
+        else:
+            print(f"获取群成员信息失败: {result}")
+            return None
+    except Exception as e:
+        print(f"获取群成员信息时出错: {e}")
+        return None
