@@ -20,29 +20,42 @@ class WebSocketAPI:
         self.session_manager = SessionManager()
         self.content_filter = ContentFilter()
         self.trigger_config = TriggerConfig()
-        self.bot_card = '智能体'  # 默认群名片
-        self._initialize_bot_card()
+        self.bot_cards = {}  # 存储每个群的群名片 {group_id: card}
+        self.default_bot_card = '浅笑'  # 默认群名片
+        self.enable_group_conversation = True  # 启用群聊统一会话
+        self._initialize_all_group_cards()
     
-    def _initialize_bot_card(self):
-        """初始化机器人的群名片"""
+    def _initialize_all_group_cards(self):
+        """初始化所有群的群名片"""
         try:
-            # 尝试获取机器人的群名片
-            card = http_api.get_bot_card()
-            if card and card != '智能体':
-                self.bot_card = card
+            group_cards = http_api.initialize_group_cards()
+            self.bot_cards.update(group_cards)
         except Exception as e:
-            print(f"获取机器人群名片失败，使用默认值: {e}")
+            print(f"❌ 群名片初始化失败: {e}")
     
-    def update_bot_card(self, group_id=None):
-        """动态更新机器人的群名片"""
+    def get_bot_card(self, group_id: str = None) -> str:
+        """获取指定群的机器人群名片"""
+        if group_id and group_id in self.bot_cards:
+            return self.bot_cards[group_id]
+        return self.default_bot_card
+    
+    def update_bot_card(self, group_id: str = None):
+        """动态更新指定群的机器人群名片"""
         try:
             if group_id:
-                # 如果提供了群ID，尝试获取该群中的群名片
-                card = http_api.get_bot_card(group_id=group_id)           
-            self.bot_card = card
-            print(f"更新机器人群名片: {self.bot_card}")
+                # 获取该群中的群名片
+                card = http_api.get_bot_card(group_id=group_id)
+                if card and card != self.default_bot_card:
+                    self.bot_cards[group_id] = card
+                    print(f"更新群 {group_id} 的机器人群名片: {card}")
+                else:
+                    # 如果获取失败，使用默认群名片
+                    self.bot_cards[group_id] = self.default_bot_card
+                    print(f"群 {group_id} 使用默认群名片: {self.default_bot_card}")
         except Exception as e:
-            print(f"更新机器人群名片失败: {e}")
+            print(f"更新群 {group_id} 的机器人群名片失败: {e}")
+            if group_id:
+                self.bot_cards[group_id] = self.default_bot_card
     
     async def connect(self):
         self.connection = await websockets.connect(self.uri)
@@ -207,8 +220,8 @@ class WebSocketAPI:
         if group_id:
             self.update_bot_card(group_id)
         
-        # 使用当前的机器人群名片
-        bot_card = self.bot_card
+        # 获取当前群的机器人群名片
+        bot_card = self.get_bot_card(group_id)
         
         # 检查触发条件
         trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, bot_card)
@@ -238,17 +251,31 @@ class WebSocketAPI:
         # 检查是否应该触发机器人回复
         if trigger_results['should_trigger']:
             
-            # 添加用户消息到会话
-            session_id = self.session_manager.add_user_message(
-                user_id=sender.get('user_id'),
-                content=content,
-                group_id=group_id,
-                image_urls=image_urls,
-                session_type='group'
-            )
-            
-            # 获取对话上下文
-            session_messages = self.session_manager.get_conversation_context(session_id)
+            if self.enable_group_conversation:
+                # 使用群聊统一会话模式
+                session_id = self.session_manager.add_group_message(
+                    user_id=sender.get('user_id'),
+                    content=content,
+                    group_id=group_id,
+                    image_urls=image_urls,
+                    nickname=sender.get('nickname'),
+                    card=sender.get('card')
+                )
+                
+                # 获取群聊统一会话的对话上下文（包含所有用户的消息）
+                session_messages = self.session_manager.get_group_conversation_context(group_id)
+            else:
+                # 使用传统独立会话模式
+                session_id = self.session_manager.add_user_message(
+                    user_id=sender.get('user_id'),
+                    content=content,
+                    group_id=group_id,
+                    image_urls=image_urls,
+                    session_type='group'
+                )
+                
+                # 获取对话上下文
+                session_messages = self.session_manager.get_conversation_context(session_id)
             
             # 构造回复消息
             reply_message = []
@@ -279,7 +306,12 @@ class WebSocketAPI:
                     )
                 
                 # 添加助手回复到会话
-                self.session_manager.add_assistant_message(session_id, sender.get('user_id'), reply_content)
+                if self.enable_group_conversation:
+                    # 使用群聊统一会话模式
+                    self.session_manager.add_group_assistant_message(group_id, reply_content)
+                else:
+                    # 使用传统独立会话模式
+                    self.session_manager.add_assistant_message(session_id, sender.get('user_id'), reply_content)
                 
                 # 文字部分
                 reply_message.append({
@@ -440,6 +472,10 @@ class WebSocketAPI:
             # 触发词管理命令
             elif cmd == '/trigger':
                 await self.handle_trigger_command(user_id, parts, group_id)
+                
+            # 群聊统一会话管理命令
+            elif cmd == '/group':
+                await self.handle_group_command(user_id, parts, group_id)
                 
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
@@ -722,6 +758,7 @@ class WebSocketAPI:
 /help filter     - 内容过滤命令  
 /help persona    - AI人格命令
 /help trigger    - 触发词管理命令
+/help group      - 群聊统一会话命令
 /help data       - 数据查询命令
 /help all        - 显示所有命令
 
@@ -793,6 +830,21 @@ class WebSocketAPI:
 💡 选项：at/keyword/command
 💡 默认配置：@触发 + 命令触发"""
                 
+            elif category == 'group':
+                help_text = """👥 群聊统一会话命令：
+
+/group mode <统一/独立>          # 切换群聊会话模式
+/group status                   # 查看当前群聊会话状态
+/group clear                    # 清除群聊统一会话历史
+/group card                     # 查看当前群的群名片信息
+/group card update              # 更新当前群的群名片
+/group card init                # 重新初始化所有群名片
+
+💡 统一会话模式：机器人可以看到群聊中所有用户的对话历史，支持多用户协作讨论
+💡 独立会话模式：每个用户有独立的对话历史，机器人只能看到触发用户的对话
+💡 默认启用统一会话模式
+💡 每个群都有独立的群名片，机器人会根据不同群使用不同的群名片"""
+                
             elif category == 'all':
                 help_text = """📋 所有命令列表：
 
@@ -807,6 +859,9 @@ class WebSocketAPI:
 
 ⚡ 触发词管理：
 /trigger add/remove/list/config/info
+
+👥 群聊统一会话：
+/group mode/status/clear/card
 
 💡 使用 /help <分类> 查看详细说明"""
                 
@@ -875,13 +930,103 @@ class WebSocketAPI:
         elif action == 'update':
             # 更新机器人群名片
             if group_id:
-                success = self.update_bot_card(group_id)
-                if success:
-                    await self.send_reply(user_id, f"已更新机器人群名片: {self.bot_card}", group_id)
-                else:
-                    await self.send_reply(user_id, "群名片更新失败，请稍后再试", group_id)
+                self.update_bot_card(group_id)
+                current_card = self.get_bot_card(group_id)
+                await self.send_reply(user_id, f"已更新群 {group_id} 的机器人群名片: {current_card}", group_id)
             else:
                 await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
             
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list/config/info/update", group_id)
+    
+    async def handle_group_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理群聊统一会话管理命令"""
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/group mode/status/clear/card", group_id)
+            return
+        
+        action = parts[1].lower()
+        
+        if action == 'mode':
+            if len(parts) < 3:
+                current_mode = "统一会话" if self.enable_group_conversation else "独立会话"
+                await self.send_reply(user_id, f"当前群聊模式：{current_mode}\n使用 /group mode <统一/独立> 切换模式", group_id)
+                return
+            
+            mode = parts[2]
+            if mode in ['统一', '统一会话', 'group']:
+                self.enable_group_conversation = True
+                await self.send_reply(user_id, "已启用群聊统一会话模式，机器人可以看到群聊中所有用户的对话历史", group_id)
+            elif mode in ['独立', '独立会话', 'private']:
+                self.enable_group_conversation = False
+                await self.send_reply(user_id, "已启用群聊独立会话模式，每个用户有独立的对话历史", group_id)
+            else:
+                await self.send_reply(user_id, "模式必须是：统一/独立", group_id)
+                
+        elif action == 'status':
+            current_mode = "统一会话" if self.enable_group_conversation else "独立会话"
+            status_text = f"""📊 群聊会话状态：
+当前模式：{current_mode}
+功能说明：
+- 统一会话：机器人可以看到群聊中所有用户的对话历史，支持多用户协作讨论
+- 独立会话：每个用户有独立的对话历史，机器人只能看到触发用户的对话
+
+使用 /group mode <统一/独立> 切换模式"""
+            await self.send_reply(user_id, status_text, group_id)
+            
+        elif action == 'clear':
+            if group_id:
+                # 清除群聊统一会话
+                try:
+                    with self.session_manager.db.get_connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute('''
+                            DELETE FROM messages 
+                            WHERE session_id IN (
+                                SELECT session_id FROM sessions 
+                                WHERE group_id = ? AND is_group_conversation = 1
+                            )
+                        ''', (group_id,))
+                        conn.commit()
+                    await self.send_reply(user_id, f"已清除群聊 {group_id} 的统一会话历史", group_id)
+                except Exception as e:
+                    await self.send_reply(user_id, f"清除群聊会话失败：{e}", group_id)
+            else:
+                await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
+                
+        elif action == 'card':
+            if group_id:
+                # 显示当前群的群名片信息
+                current_card = self.get_bot_card(group_id)
+                card_info = f"""📇 群名片信息：
+当前群：{group_id}
+机器人群名片：{current_card}
+存储的群名片：{len(self.bot_cards)} 个群
+
+可用命令：
+/group card update  - 更新当前群的群名片
+/group card init    - 重新初始化所有群名片"""
+                await self.send_reply(user_id, card_info, group_id)
+            else:
+                await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
+                
+        elif action == 'card' and len(parts) > 2 and parts[2] == 'update':
+            if group_id:
+                # 更新当前群的群名片
+                self.update_bot_card(group_id)
+                current_card = self.get_bot_card(group_id)
+                await self.send_reply(user_id, f"已更新群 {group_id} 的机器人群名片: {current_card}", group_id)
+            else:
+                await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
+                
+        elif action == 'card' and len(parts) > 2 and parts[2] == 'init':
+            # 重新初始化所有群名片
+            await self.send_reply(user_id, "正在重新初始化所有群名片，请稍候...", group_id)
+            try:
+                self._initialize_all_group_cards()
+                await self.send_reply(user_id, f"✅ 群名片重新初始化完成，共加载 {len(self.bot_cards)} 个群", group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 群名片初始化失败: {e}", group_id)
+                
+        else:
+            await self.send_reply(user_id, "未知操作，使用 mode/status/clear/card", group_id)

@@ -16,7 +16,7 @@ def get_group_msg_history(group_id, message_seq=0, count=20, reverseOrder=False)
     response = requests.request("POST", url, headers=headers, data=payload)
     return response.json()
 
-def get_bot_card(group_id=0, user_id=3826354253, no_cache=True):
+def get_bot_card(group_id, user_id=3826354253, no_cache=True):
     """获取机器人的群名片"""
     url = f"{BASE_URL}/get_group_member_info"
     payload = json.dumps({
@@ -33,8 +33,56 @@ def get_bot_card(group_id=0, user_id=3826354253, no_cache=True):
         if result.get('status') == 'ok':
             return result.get('data', {}).get('card') or result.get('data', {}).get('nickname') or '智能体'
         else:
-            print(f"获取机器人群名片失败: {result.get('msg', '未知错误')}")
+            print(f"获取机器人群名片失败: {result}")
             return '智能体'
     except Exception as e:
         print(f"获取机器人群名片时出错: {e}")
         return '智能体'
+
+def get_group_list(no_cache=False):
+    """获取群列表"""
+    url = f"{BASE_URL}/get_group_list"
+    payload = json.dumps({
+        "no_cache": no_cache
+    })
+    headers = {
+        'Content-Type': 'application/json'
+    }
+    try:
+        response = requests.request("POST", url, headers=headers, data=payload)
+        result = response.json()
+        
+        if result.get('status') == 'ok':
+            return result.get('data', [])
+        else:
+            print(f"获取群列表失败: {result}")
+            return []
+    except Exception as e:
+        print(f"获取群列表时出错: {e}")
+        return []
+
+def initialize_group_cards():
+    """初始化所有群的群名片"""
+  
+    # 获取群列表
+    groups = get_group_list(no_cache=False)
+    # 如果获取群列表失败，返回空字典
+    if not groups:
+        return {}
+    
+    group_cards = {}
+    for group in groups:
+        group_id = str(group.get('group_id', ''))
+        group_name = group.get('group_name', '未知群')
+        
+        if group_id:
+            try:
+                # 获取该群的机器人群名片
+                card = get_bot_card(group_id)
+                group_cards[group_id] = card
+                print(f"✅ 群 {group_name}({group_id}): {card}")
+            except Exception as e:
+                print(f"❌ 群 {group_name}({group_id}) 群名片获取失败: {e}")
+                group_cards[group_id] = '智能体'
+    
+    return group_cards

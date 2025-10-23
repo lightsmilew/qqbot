@@ -38,6 +38,7 @@ class DatabaseManager:
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     is_active BOOLEAN DEFAULT 1,
+                    is_group_conversation BOOLEAN DEFAULT 0,  -- 是否为群聊统一会话
                     FOREIGN KEY (user_id) REFERENCES users (user_id)
                 )
             ''')
@@ -151,6 +152,34 @@ class DatabaseManager:
         
         return session_id
     
+    def get_or_create_group_conversation(self, group_id: str) -> str:
+        """获取或创建群聊统一会话"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            # 查找群聊统一会话
+            cursor.execute('''
+                SELECT session_id FROM sessions 
+                WHERE group_id = ? AND is_group_conversation = 1 AND is_active = 1
+                ORDER BY updated_at DESC LIMIT 1
+            ''', (group_id,))
+            result = cursor.fetchone()
+            
+            if result:
+                return result[0]
+            
+            # 创建新的群聊统一会话
+            import uuid
+            session_id = str(uuid.uuid4())
+            cursor.execute('''
+                INSERT INTO sessions 
+                (session_id, user_id, group_id, session_type, context, is_group_conversation, created_at, updated_at)
+                VALUES (?, ?, ?, 'group', '{}', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            ''', (session_id, 'group', group_id))
+            conn.commit()
+            
+            return session_id
+    
     def get_active_session(self, user_id: str, group_id: str = None) -> Optional[str]:
         """获取用户的活跃会话ID"""
         with self.get_connection() as conn:
@@ -202,6 +231,38 @@ class DatabaseManager:
                     'message_type': row[2],
                     'image_urls': json.loads(row[3]) if row[3] else [],
                     'created_at': row[4]
+                })
+            
+            return list(reversed(messages))  # 按时间正序返回
+    
+    def get_group_conversation_messages(self, group_id: str, limit: int = 30) -> List[Dict]:
+        """获取群聊统一会话的所有消息，包含用户信息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT m.role, m.content, m.message_type, m.image_urls, m.created_at,
+                       m.user_id, u.nickname, u.card
+                FROM messages m
+                LEFT JOIN users u ON m.user_id = u.user_id
+                WHERE m.session_id IN (
+                    SELECT session_id FROM sessions 
+                    WHERE group_id = ? AND is_group_conversation = 1 AND is_active = 1
+                )
+                ORDER BY m.created_at DESC
+                LIMIT ?
+            ''', (group_id, limit))
+            
+            messages = []
+            for row in cursor.fetchall():
+                messages.append({
+                    'role': row[0],
+                    'content': row[1],
+                    'message_type': row[2],
+                    'image_urls': json.loads(row[3]) if row[3] else [],
+                    'created_at': row[4],
+                    'user_id': row[5],
+                    'nickname': row[6],
+                    'card': row[7]
                 })
             
             return list(reversed(messages))  # 按时间正序返回

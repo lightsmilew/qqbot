@@ -67,6 +67,73 @@ class SessionManager:
         
         return context
     
+    def get_group_conversation_context(self, group_id: str) -> List[Dict]:
+        """获取群聊统一会话的对话上下文，包含多用户消息"""
+        messages = self.db.get_group_conversation_messages(group_id, self.max_context_length)
+        
+        # 应用内容过滤
+        from content_filter import ContentFilter
+        content_filter = ContentFilter()
+        filtered_messages = content_filter.filter_group_conversation(group_id, messages)
+        
+        # 转换为AI模型需要的格式，包含用户身份信息
+        context = []
+        for msg in filtered_messages:
+            if msg['role'] == 'user':
+                # 为用户消息添加身份标识
+                user_name = msg.get('card') or msg.get('nickname') or f"用户{msg.get('user_id', '')}"
+                content = f"[{user_name}]: {msg['content']}"
+                
+                # 如果消息被过滤，添加标记
+                if msg.get('filtered'):
+                    content += f" [已过滤: {msg.get('filter_reason', '')}]"
+                
+                context.append({
+                    'role': 'user',
+                    'content': content
+                })
+            else:
+                # 助手消息保持原样
+                context.append({
+                    'role': msg['role'],
+                    'content': msg['content']
+                })
+        
+        return context
+    
+    def add_group_message(self, user_id: str, content: str, group_id: str, 
+                         image_urls: List[str] = None, nickname: str = None, card: str = None):
+        """添加群聊消息到统一会话"""
+        # 更新用户信息
+        self.db.upsert_user(user_id, nickname=nickname, card=card, group_id=group_id)
+        
+        # 获取或创建群聊统一会话
+        session_id = self.db.get_or_create_group_conversation(group_id)
+        
+        # 添加消息
+        self.db.add_message(
+            session_id=session_id,
+            user_id=user_id,
+            role='user',
+            content=content,
+            message_type='text',
+            image_urls=image_urls
+        )
+        
+        return session_id
+    
+    def add_group_assistant_message(self, group_id: str, content: str):
+        """添加群聊助手回复到统一会话"""
+        session_id = self.db.get_or_create_group_conversation(group_id)
+        
+        self.db.add_message(
+            session_id=session_id,
+            user_id='assistant',
+            role='assistant',
+            content=content,
+            message_type='text'
+        )
+    
     def get_session_info(self, session_id: str) -> Dict:
         """获取会话信息"""
         with self.db.get_connection() as conn:

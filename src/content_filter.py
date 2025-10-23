@@ -86,6 +86,47 @@ class ContentFilter:
         
         return result
     
+    def filter_group_conversation(self, group_id: str, messages: List[Dict]) -> List[Dict]:
+        """
+        过滤群聊统一会话中的消息
+        
+        Args:
+            group_id: 群聊ID
+            messages: 消息列表，每个消息包含 user_id, content, nickname, card 等字段
+            
+        Returns:
+            过滤后的消息列表
+        """
+        filtered_messages = []
+        
+        for msg in messages:
+            user_id = msg.get('user_id')
+            content = msg.get('content', '')
+            
+            # 对每个用户的消息进行过滤
+            filter_result = self.filter_content(user_id, content, group_id)
+            
+            if filter_result['allowed']:
+                # 允许通过的消息
+                filtered_messages.append(msg)
+            else:
+                # 记录违规行为
+                self.record_violation(
+                    user_id, group_id, 'banned_word', 
+                    content, ','.join(filter_result['matched_words']), 
+                    filter_result['severity']
+                )
+                
+                # 根据严重程度决定是否包含在上下文中
+                if filter_result['severity'] == 'warning':
+                    # 警告级别的消息仍然包含，但标记
+                    msg['filtered'] = True
+                    msg['filter_reason'] = filter_result['reason']
+                    filtered_messages.append(msg)
+                # block 和 mute 级别的消息直接过滤掉
+        
+        return filtered_messages
+    
     def record_violation(self, user_id: str, group_id: str, content: str, 
                        violation_type: str, matched_word: str = "", severity: str = "warning"):
         """记录违规行为"""
