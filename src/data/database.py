@@ -121,10 +121,21 @@ class DatabaseManager:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id TEXT,
                     group_id TEXT,
-                    violation_type TEXT CHECK(violation_type IN ('blacklist', 'banned_word', 'banned_image')),
+                    violation_type TEXT CHECK(violation_type IN ('blacklist', 'banned_word', 'banned_image', 'recall')),
                     content TEXT,
                     matched_word TEXT,
                     severity TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            
+            # 创建消息缓存表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS message_cache (
+                    message_id TEXT PRIMARY KEY,
+                    user_id TEXT,
+                    group_id TEXT,
+                    content TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
@@ -775,3 +786,97 @@ class DatabaseManager:
                     'created_at': row[6]
                 })
             return results
+    
+    def get_recall_by_message_id(self, message_id: str) -> Optional[Dict]:
+        """通过消息ID查找撤回的消息内容"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT user_id, group_id, content, matched_word, created_at
+                FROM violations 
+                WHERE violation_type = 'recall' AND matched_word = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+            ''', (message_id,))
+            row = cursor.fetchone()
+            
+            if row:
+                return {
+                    'user_id': row[0],
+                    'group_id': row[1],
+                    'content': row[2],
+                    'message_id': row[3],
+                    'created_at': row[4]
+                }
+            return None
+    
+    def get_all_recalls_by_user(self, user_id: str, group_id: str = None, limit: int = 50) -> List[Dict]:
+        """获取用户的所有撤回记录"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            if group_id:
+                cursor.execute('''
+                    SELECT user_id, group_id, content, matched_word, created_at
+                    FROM violations 
+                    WHERE violation_type = 'recall' AND user_id = ? AND group_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                ''', (user_id, group_id, limit))
+            else:
+                cursor.execute('''
+                    SELECT user_id, group_id, content, matched_word, created_at
+                    FROM violations 
+                    WHERE violation_type = 'recall' AND user_id = ?
+                    ORDER BY created_at DESC
+                    LIMIT ?
+                ''', (user_id, limit))
+            
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    'user_id': row[0],
+                    'group_id': row[1],
+                    'content': row[2],
+                    'message_id': row[3],
+                    'created_at': row[4]
+                })
+            return results
+    
+    def cache_message(self, message_id: str, user_id: str, group_id: str, content: str):
+        """缓存消息内容"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR REPLACE INTO message_cache 
+                (message_id, user_id, group_id, content, created_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ''', (message_id, user_id, group_id, content))
+            conn.commit()
+    
+    def get_cached_message(self, message_id: str) -> Optional[Dict]:
+        """获取缓存的消息内容"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT message_id, user_id, group_id, content, created_at
+                FROM message_cache 
+                WHERE message_id = ?
+            ''', (message_id,))
+            row = cursor.fetchone()
+            
+            if row:
+                return {
+                    'message_id': row[0],
+                    'user_id': row[1],
+                    'group_id': row[2],
+                    'content': row[3],
+                    'created_at': row[4]
+                }
+            return None
+    
+    def delete_cached_message(self, message_id: str):
+        """删除缓存的消息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM message_cache WHERE message_id = ?', (message_id,))
+            conn.commit()

@@ -3,6 +3,7 @@ import websockets
 import json
 import sys
 import os
+from typing import Optional
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import deepseek_api as ds_api
@@ -115,6 +116,11 @@ class WebSocketAPI:
                     content += f"@{at_qq} "
         
         print(f"[私聊] {nickname}：{content}")
+        
+        # 记录消息内容和ID
+        message_id = data.get('message_id')
+        if message_id and content:
+            self.record_message(user_id, None, str(message_id), content)
         
         # 内容过滤检查
         filter_result = self.content_filter.filter_content(user_id, content)
@@ -263,6 +269,16 @@ class WebSocketAPI:
         group_id = data.get('group_id')
         group_name = data.get('group_name', '')
         print(f"[群聊][{group_name}({group_id})] {nickname}：{content}")
+        
+        # 缓存消息内容到数据库
+        message_id = data.get('message_id')
+        if message_id:
+            self.record_message(
+                str(sender.get('user_id')), 
+                str(group_id), 
+                str(message_id), 
+                content
+            )
         
         # 检查是否为管理员群聊，只有管理员群聊才进行内容过滤
         is_admin_group = self.session_manager.db.is_admin_group(group_id)
@@ -513,7 +529,7 @@ class WebSocketAPI:
                 if results:
                     search_text = f"🔍 搜索结果（关键词：{keyword}）：\n"
                     for i, result in enumerate(results, 1):
-                        search_text += f"{i}. {result['content'][:50]}...\n"
+                        search_text += f"{i}. {result['content']}\n"
                 else:
                     search_text = f"没有找到包含 '{keyword}' 的消息喵~"
                 
@@ -539,7 +555,7 @@ class WebSocketAPI:
                 if violations:
                     violation_text = "📋 违规记录：\n"
                     for i, v in enumerate(violations[:10], 1):
-                        violation_text += f"{i}. [{v['violation_type']}] {v['content'][:30]}...\n"
+                        violation_text += f"{i}. [{v['violation_type']}] {v['content']}\n"
                 else:
                     violation_text = "没有找到违规记录喵~"
                 
@@ -554,9 +570,32 @@ class WebSocketAPI:
                 if recalls:
                     recall_text = f"📋 撤回记录（群组: {target_group or '私聊'}）：\n"
                     for i, r in enumerate(recalls[:10], 1):
-                        recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}, 时间: {r['created_at']}\n"
+                        recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
+                        recall_text += f"   内容: {r['content']}\n"
+                        recall_text += f"   时间: {r['created_at']}\n\n"
                 else:
                     recall_text = "没有找到撤回记录喵~"
+                
+                await self.send_reply(user_id, recall_text, group_id)
+                
+            # 通过消息ID查询撤回内容
+            elif cmd == '/recall':
+                if len(parts) < 2:
+                    await self.send_reply(user_id, "使用方法：/recall <消息ID>", group_id)
+                    return
+                
+                message_id = parts[1]
+                recall_info = self.session_manager.db.get_recall_by_message_id(message_id)
+                
+                if recall_info:
+                    recall_text = f"📋 撤回消息详情：\n"
+                    recall_text += f"消息ID: {message_id}\n"
+                    recall_text += f"用户ID: {recall_info['user_id']}\n"
+                    recall_text += f"群组ID: {recall_info['group_id'] or '私聊'}\n"
+                    recall_text += f"撤回时间: {recall_info['created_at']}\n"
+                    recall_text += f"原始内容: {recall_info['content']}"
+                else:
+                    recall_text = f"未找到消息ID {message_id} 的撤回记录喵~"
                 
                 await self.send_reply(user_id, recall_text, group_id)
                 
@@ -701,8 +740,12 @@ class WebSocketAPI:
         
         print(f"[群聊撤回] 群组: {group_id}, 用户: {user_id}, 操作者: {operator_id}, 消息ID: {message_id}")
         
+        # 从缓存中获取原始消息内容
+        cached_message = self.get_message_by_id(str(message_id))
+        original_content = cached_message if cached_message else None
+        
         # 记录撤回行为到数据库
-        self.record_recall_action(user_id, group_id, 'group', operator_id, message_id)
+        self.record_recall_action(user_id, group_id, 'group', operator_id, message_id, original_content)
         
         # 如果是自己撤回的消息，不处理
         if str(user_id) == '1529182157':
@@ -718,22 +761,60 @@ class WebSocketAPI:
         
         print(f"[私聊撤回] 用户: {user_id}, 消息ID: {message_id}")
         
+        # 从缓存中获取原始消息内容
+        cached_message = self.get_message_by_id(str(message_id))
+        original_content = cached_message if cached_message else None
+        
         # 记录撤回行为到数据库
-        self.record_recall_action(user_id, None, 'private', user_id, message_id)
+        self.record_recall_action(user_id, None, 'private', user_id, message_id, original_content)
         
         # 只记录到数据库，不发送任何提醒
         print(f"已记录撤回行为: 用户 {user_id} 在私聊中撤回了消息 {message_id}")
     
-    def record_recall_action(self, user_id: str, group_id: str, recall_type: str, operator_id: str, message_id: str):
-        """记录撤回行为到数据库"""
+    def record_message(self, user_id: str, group_id: str, message_id: str, content: str):
+        """记录消息内容和ID到数据库"""
         try:
             with self.content_filter.db.get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
+                    INSERT OR REPLACE INTO message_cache 
+                    (message_id, user_id, group_id, content, created_at)
+                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ''', (message_id, user_id, group_id, content))
+                conn.commit()
+        except Exception as e:
+            print(f"记录消息失败: {e}")
+
+    def get_message_by_id(self, message_id: str) -> Optional[str]:
+        """通过消息ID获取消息内容"""
+        try:
+            with self.content_filter.db.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    SELECT content FROM message_cache WHERE message_id = ?
+                ''', (message_id,))
+                row = cursor.fetchone()
+                return row[0] if row else None
+        except Exception as e:
+            print(f"获取消息内容失败: {e}")
+            return None
+
+    def record_recall_action(self, user_id: str, group_id: str, recall_type: str, operator_id: str, message_id: str, original_content: str = None):
+        """记录撤回行为到数据库"""
+        try:
+            # 如果没有提供原始内容，尝试从缓存中获取
+            if not original_content:
+                original_content = self.get_message_by_id(message_id)
+            
+            with self.content_filter.db.get_connection() as conn:
+                cursor = conn.cursor()
+                # 如果有原始内容，存储原始内容；否则只存储消息ID
+                content = original_content if original_content else f'撤回消息 ID:{message_id}'
+                cursor.execute('''
                     INSERT INTO violations 
                     (user_id, group_id, violation_type, content, matched_word, severity, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ''', (user_id, group_id, 'recall', f'撤回消息 ID:{message_id}', '', 'info'))
+                ''', (user_id, group_id, 'recall', content, message_id, 'info'))
                 conn.commit()
         except Exception as e:
             print(f"记录撤回行为失败: {e}")
@@ -744,9 +825,17 @@ class WebSocketAPI:
             with self.content_filter.db.get_connection() as conn:
                 cursor = conn.cursor()
                 
-                if user_id:
+                if user_id and group_id:
                     cursor.execute('''
-                        SELECT user_id, group_id, content, created_at
+                        SELECT user_id, group_id, content, matched_word, created_at
+                        FROM violations 
+                        WHERE user_id = ? AND group_id = ? AND violation_type = 'recall'
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                    ''', (user_id, group_id, limit))
+                elif user_id:
+                    cursor.execute('''
+                        SELECT user_id, group_id, content, matched_word, created_at
                         FROM violations 
                         WHERE user_id = ? AND violation_type = 'recall'
                         ORDER BY created_at DESC
@@ -754,7 +843,7 @@ class WebSocketAPI:
                     ''', (user_id, limit))
                 elif group_id:
                     cursor.execute('''
-                        SELECT user_id, group_id, content, created_at
+                        SELECT user_id, group_id, content, matched_word, created_at
                         FROM violations 
                         WHERE group_id = ? AND violation_type = 'recall'
                         ORDER BY created_at DESC
@@ -762,7 +851,7 @@ class WebSocketAPI:
                     ''', (group_id, limit))
                 else:
                     cursor.execute('''
-                        SELECT user_id, group_id, content, created_at
+                        SELECT user_id, group_id, content, matched_word, created_at
                         FROM violations 
                         WHERE violation_type = 'recall'
                         ORDER BY created_at DESC
@@ -771,13 +860,12 @@ class WebSocketAPI:
                 
                 results = []
                 for row in cursor.fetchall():
-                    # 从content中提取message_id
-                    message_id = row[2].split('ID:')[1] if 'ID:' in row[2] else 'unknown'
                     results.append({
                         'user_id': row[0],
                         'group_id': row[1],
-                        'message_id': message_id,
-                        'created_at': row[3]
+                        'content': row[2],
+                        'message_id': row[3],  # matched_word字段存储消息ID
+                        'created_at': row[4]
                     })
                 return results
         except Exception as e:
