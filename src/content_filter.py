@@ -13,8 +13,11 @@ from typing import List, Dict, Optional, Tuple
 from data.database import DatabaseManager
 
 class ContentFilter:
-    def __init__(self, db_path: str = "qqbot_sessions.db"):
-        self.db = DatabaseManager(db_path)
+    def __init__(self, db_path: str = "qqbot_sessions.db", db_instance: DatabaseManager = None):
+        if db_instance:
+            self.db = db_instance
+        else:
+            self.db = DatabaseManager(db_path)
     
     def check_user_blacklist(self, user_id: str, group_id: str = None) -> bool:
         """检查用户是否在黑名单中"""

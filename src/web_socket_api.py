@@ -11,19 +11,25 @@ import tools as tl
 from session_manager import SessionManager
 from content_filter import ContentFilter
 from trigger_config import TriggerConfig
+from data.database import DatabaseManager
 from typing import List, Dict
 class WebSocketAPI:
-    def __init__(self, uri, deepseek_api=None):
+    def __init__(self, uri, deepseek_api=None, master_user_id="1529182157"):
         self.uri = uri
         self.connection = None
+        self.master_user_id = master_user_id  # 主人账号ID
         self.ds_api = ds_api.DeepSeekAPI(api_key=deepseek_api)
-        self.session_manager = SessionManager()
-        self.content_filter = ContentFilter()
+        # 创建共享的数据库实例
+        self.db = DatabaseManager()
+        # 创建组件实例，传入共享的数据库实例
+        self.session_manager = SessionManager(db_instance=self.db)
+        self.content_filter = ContentFilter(db_instance=self.db)
         self.trigger_config = TriggerConfig()
         self.bot_cards = {}  # 存储每个群的群名片 {group_id: card}
         self.default_bot_card = '浅笑'  # 默认群名片
         self.enable_group_conversation = True  # 启用群聊统一会话
         self._initialize_all_group_cards()
+        print("✅ WebSocketAPI 初始化完成")
     
     def _initialize_all_group_cards(self):
         """初始化所有群的群名片"""
@@ -171,8 +177,8 @@ class WebSocketAPI:
         
         # 调用DeepSeek API
         try:
-            # 检查是否是主人浅笑
-            if str(user_id) == '1529182157':
+            # 检查是否是主人
+            if str(user_id) == self.master_user_id:
                 # 为主人添加特殊提示词
                 custom_prompt = "我是你的主人浅笑"
                 reply_content = self.ds_api.send_message_with_session(
@@ -232,31 +238,35 @@ class WebSocketAPI:
         group_name = data.get('group_name', '')
         print(f"[群聊][{group_name}({group_id})] {nickname}：{content}")
         
-        # 内容过滤检查
-        filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
-        if not filter_result['allowed']:
-            print(f"内容被过滤: {filter_result['reason']}")
-            # 记录违规行为
-            self.content_filter.record_violation(
-                sender.get('user_id'), group_id, content, 'banned_word', 
-                ','.join(filter_result['matched_words']), filter_result['severity']
-            )
-            
-            # 根据严重程度决定是否回复
-            if filter_result['severity'] == 'block':
-                return  # 直接忽略
-            elif filter_result['severity'] == 'mute':
-                await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤喵~", group_id)
-                return
+        # 检查是否为管理员群聊，只有管理员群聊才进行内容过滤
+        is_admin_group = self.session_manager.db.is_admin_group(group_id)
+        
+        if is_admin_group:
+            # 内容过滤检查（仅管理员群聊）
+            filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
+            if not filter_result['allowed']:
+                print(f"内容被过滤: {filter_result['reason']}")
+                # 记录违规行为
+                self.content_filter.record_violation(
+                    sender.get('user_id'), group_id, content, 'banned_word', 
+                    ','.join(filter_result['matched_words']), filter_result['severity']
+                )
+                
+                # 根据严重程度决定是否回复
+                if filter_result['severity'] == 'block':
+                    return  # 直接忽略
+                elif filter_result['severity'] == 'mute':
+                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤喵~", group_id)
+                    return
         
         
         # 检查是否是添加违禁图片的命令（发送图片+命令）
-        if content.startswith('/banned ban_image') and image_urls:
+        if content.startswith('/banned ban_image') and image_urls and str(sender.get('user_id')) == self.master_user_id:
             await self.handle_ban_image_from_message_with_data(sender.get('user_id'), content, data, group_id)
             return
         
-        # 图片违禁检测
-        if image_urls:
+        # 图片违禁检测（仅管理员群聊）
+        if is_admin_group and image_urls:
             # 从消息数据中提取图片文件名
             image_files = self.extract_image_files_from_message(data)
             for image_file in image_files:
@@ -360,8 +370,8 @@ class WebSocketAPI:
             })
             
             try:
-                # 检查是否是主人浅笑
-                if str(sender.get('user_id')) == '1529182157':
+                # 检查是否是主人
+                if str(sender.get('user_id')) == self.master_user_id:
                     # 为主人添加特殊提示词
                     custom_prompt = "我是你的主人浅笑"
                     reply_content = self.ds_api.send_message_with_session(
@@ -553,6 +563,10 @@ class WebSocketAPI:
             # 违禁图片管理命令
             elif cmd == '/banned':
                 await self.handle_banned_image_command(user_id, parts, group_id)
+                
+            # 管理员群聊管理命令
+            elif cmd == '/admin':
+                await self.handle_admin_group_command(user_id, parts, group_id)
                 
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
@@ -888,6 +902,7 @@ class WebSocketAPI:
 /help trigger    - 触发词管理命令
 /help group      - 群聊统一会话命令
 /help banned     - 违禁图片管理命令
+/help admin       - 管理员群聊管理命令
 /help data       - 数据查询命令
 /help all        - 显示所有命令
 
@@ -989,6 +1004,21 @@ class WebSocketAPI:
 - 发送图片+ /banned ban_image 快速添加违禁图片
 - 严重程度：warning(警告) / mute(禁言) / block(封禁)"""
                 
+            elif category == 'admin':
+                help_text = """👑 管理员群聊管理命令：
+
+/admin add <群聊ID> [群聊名称]    # 添加管理员群聊
+/admin remove <群聊ID>            # 移除管理员群聊
+/admin list                      # 查看管理员群聊列表
+/admin info <群聊ID>              # 查看管理员群聊信息
+/admin status                     # 查看当前群聊状态
+
+💡 功能说明：
+- 只有主人账号可以管理管理员群聊
+- 管理员群聊：启用违禁词和违禁图检测
+- 普通群聊：不进行内容过滤
+- 权限分离：不同群聊有不同的管理策略"""
+                
             elif category == 'all':
                 help_text = """📋 所有命令列表：
 
@@ -1009,6 +1039,9 @@ class WebSocketAPI:
 
 🚫 违禁图片管理：
 /banned add/remove/list/info/ban_image
+
+👑 管理员群聊管理：
+/admin add/remove/list/info/status
 
 💡 使用 /help <分类> 查看详细说明"""
                 
@@ -1319,3 +1352,106 @@ class WebSocketAPI:
         except Exception as e:
             print(f"处理 /banned ban_image 命令时出错: {e}")
             await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
+    
+    async def handle_admin_group_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理管理员群聊管理命令"""
+        # 检查是否是主人账号
+        if str(user_id) != self.master_user_id:
+            await self.send_reply(user_id, "❌ 只有主人可以管理管理员群聊", group_id)
+            return
+        
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/admin add/remove/list/info/status", group_id)
+            return
+        
+        action = parts[1].lower()
+        
+        if action == 'add':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/admin add <群聊ID> [群聊名称]", group_id)
+                return
+            
+            target_group_id = parts[2]
+            group_name = parts[3] if len(parts) > 3 else None
+            
+            try:
+                self.session_manager.db.add_admin_group(
+                    group_id=target_group_id,
+                    group_name=group_name,
+                    added_by=str(user_id)
+                )
+                await self.send_reply(user_id, f"✅ 已添加管理员群聊: {target_group_id}", group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 添加失败: {e}", group_id)
+                
+        elif action == 'remove':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/admin remove <群聊ID>", group_id)
+                return
+            
+            target_group_id = parts[2]
+            try:
+                self.session_manager.db.remove_admin_group(target_group_id)
+                await self.send_reply(user_id, f"✅ 已移除管理员群聊: {target_group_id}", group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 移除失败: {e}", group_id)
+                
+        elif action == 'list':
+            try:
+                admin_groups = self.session_manager.db.get_all_admin_groups()
+                if not admin_groups:
+                    await self.send_reply(user_id, "📋 没有管理员群聊", group_id)
+                    return
+                
+                result_text = f"📋 管理员群聊列表 (共{len(admin_groups)}个):\n"
+                for i, group in enumerate(admin_groups, 1):
+                    result_text += f"{i}. {group['group_id']}\n"
+                    if group['group_name']:
+                        result_text += f"   名称: {group['group_name']}\n"
+                    result_text += f"   添加者: {group['added_by']}\n"
+                    result_text += f"   添加时间: {group['created_at']}\n\n"
+                
+                await self.send_reply(user_id, result_text, group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 获取列表失败: {e}", group_id)
+                
+        elif action == 'info':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/admin info <群聊ID>", group_id)
+                return
+            
+            target_group_id = parts[2]
+            try:
+                info = self.session_manager.db.get_admin_group_info(target_group_id)
+                if info:
+                    result_text = f"""🔍 管理员群聊信息：
+群聊ID: {info['group_id']}
+群聊名称: {info['group_name'] or '未设置'}
+添加者: {info['added_by']}
+添加时间: {info['created_at']}"""
+                else:
+                    result_text = f"❌ 未找到管理员群聊: {target_group_id}"
+                
+                await self.send_reply(user_id, result_text, group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 获取信息失败: {e}", group_id)
+                
+        elif action == 'status':
+            # 检查当前群聊状态
+            try:
+                is_admin = self.session_manager.db.is_admin_group(group_id) if group_id else False
+                status_text = f"""📊 当前群聊状态：
+群聊ID: {group_id or '私聊'}
+管理员群聊: {'✅ 是' if is_admin else '❌ 否'}
+
+💡 说明：
+- 管理员群聊：启用违禁词和违禁图检测
+- 普通群聊：不进行内容过滤
+- 只有主人可以管理管理员群聊"""
+                
+                await self.send_reply(user_id, status_text, group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 获取状态失败: {e}", group_id)
+                
+        else:
+            await self.send_reply(user_id, "未知操作，使用 add/remove/list/info/status", group_id)

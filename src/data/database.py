@@ -7,10 +7,14 @@ import os
 class DatabaseManager:
     def __init__(self, db_path: str = "qqbot_sessions.db"):
         self.db_path = db_path
+        self._initialized = False
         self.init_database()
     
     def init_database(self):
         """初始化数据库，创建必要的表"""
+        if self._initialized:
+            return
+            
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             
@@ -99,6 +103,18 @@ class DatabaseManager:
                 )
             ''')
             
+            # 创建管理员群聊表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS admin_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_id TEXT UNIQUE,
+                    group_name TEXT,
+                    added_by TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_active BOOLEAN DEFAULT 1
+                )
+            ''')
+            
             # 创建违规记录表
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS violations (
@@ -122,12 +138,19 @@ class DatabaseManager:
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_group_id ON blacklist(group_id)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_words_word ON banned_words(word)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_images_file ON banned_images(image_file)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_admin_groups_group_id ON admin_groups(group_id)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_violations_user_id ON violations(user_id)')
             
             conn.commit()
             
             # 初始化违禁图片数据库
             self.initialize_banned_images()
+            
+            # 初始化管理员群聊数据库
+            self.initialize_admin_groups()
+            
+            # 标记为已初始化
+            self._initialized = True
     
     def get_connection(self):
         """获取数据库连接"""
@@ -135,7 +158,6 @@ class DatabaseManager:
     
     def initialize_banned_images(self):
         """初始化违禁图片数据库，添加默认的违禁图片"""
-        print("🚫 开始初始化违禁图片数据库...")
         
         # 默认的违禁图片
         default_banned_images = [
@@ -153,9 +175,6 @@ class DatabaseManager:
             }
         ]
         
-        print(f"📋 准备添加 {len(default_banned_images)} 张默认违禁图片:")
-        for img in default_banned_images:
-            print(f"  - {img['image_file']} ({img['violation_reason']})")
         
         # 添加违禁图片到数据库
         success_count = 0
@@ -169,27 +188,129 @@ class DatabaseManager:
                         severity=img['severity'],
                         added_by=img['added_by']
                     )
-                    print(f"✅ 已添加违禁图片: {img['image_file']}")
                     success_count += 1
-                else:
-                    print(f"⚠️ 违禁图片已存在: {img['image_file']}")
             except Exception as e:
                 print(f"❌ 添加失败 {img['image_file']}: {e}")
+
         
-        print(f"\n📊 初始化结果:")
-        print(f"  成功: {success_count}/{len(default_banned_images)}")
-        print(f"  失败: {len(default_banned_images) - success_count}/{len(default_banned_images)}")
-        
-        # 验证添加结果
-        print(f"\n🔍 验证数据库中的违禁图片:")
         all_banned = self.get_all_banned_images()
-        print(f"  数据库中共有 {len(all_banned)} 张违禁图片")
         
-        for img in all_banned:
-            print(f"  - {img['image_file']} ({img['violation_reason']}) - {img['severity']}")
-        
-        print(f"\n✅ 违禁图片数据库初始化完成！")
+        print(f"\n✅ 违禁图片数据库初始化完成！数据库中共有 {len(all_banned)} 张违禁图片")
         return success_count
+    
+    def initialize_admin_groups(self):
+        """初始化管理员群聊数据库，添加默认的管理员群聊"""
+        
+        # 尝试从配置文件导入默认管理员群聊
+        try:
+            from config import DEFAULT_ADMIN_GROUPS
+            default_admin_groups = [
+                {
+                    'group_id': group['group_id'],
+                    'group_name': group['group_name'],
+                    'added_by': 'system'
+                }
+                for group in DEFAULT_ADMIN_GROUPS
+            ]
+        except ImportError:
+            # 如果配置文件不存在，使用硬编码的默认值
+            default_admin_groups = [
+                {
+                    'group_id': '701192278',
+                    'group_name': '默认管理员群聊',
+                    'added_by': 'system'
+                }
+            ]
+        
+        # 添加管理员群聊到数据库
+        success_count = 0
+        for group in default_admin_groups:
+            try:
+                # 检查是否已存在
+                if not self.is_admin_group(group['group_id']):
+                    self.add_admin_group(
+                        group_id=group['group_id'],
+                        group_name=group['group_name'],
+                        added_by=group['added_by']
+                    )
+                    success_count += 1
+            except Exception as e:
+                print(f"❌ 添加管理员群聊失败 {group['group_id']}: {e}")
+        
+        all_admin_groups = self.get_all_admin_groups()
+        
+        print(f"\n✅ 管理员群聊数据库初始化完成！数据库中共有 {len(all_admin_groups)} 个管理员群聊")
+        return success_count
+    
+    def add_admin_group(self, group_id: str, group_name: str = None, added_by: str = "system"):
+        """添加管理员群聊"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR REPLACE INTO admin_groups (group_id, group_name, added_by)
+                VALUES (?, ?, ?)
+            ''', (group_id, group_name, added_by))
+            conn.commit()
+    
+    def remove_admin_group(self, group_id: str):
+        """移除管理员群聊"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE admin_groups SET is_active = 0 
+                WHERE group_id = ?
+            ''', (group_id,))
+            conn.commit()
+    
+    def is_admin_group(self, group_id: str) -> bool:
+        """检查群聊是否为管理员群聊"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT id FROM admin_groups 
+                WHERE group_id = ? AND is_active = 1
+            ''', (group_id,))
+            return cursor.fetchone() is not None
+    
+    def get_admin_group_info(self, group_id: str) -> Optional[Dict]:
+        """获取管理员群聊信息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT group_id, group_name, added_by, created_at
+                FROM admin_groups 
+                WHERE group_id = ? AND is_active = 1
+            ''', (group_id,))
+            result = cursor.fetchone()
+            if result:
+                return {
+                    'group_id': result[0],
+                    'group_name': result[1],
+                    'added_by': result[2],
+                    'created_at': result[3]
+                }
+            return None
+    
+    def get_all_admin_groups(self) -> List[Dict]:
+        """获取所有管理员群聊"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT group_id, group_name, added_by, created_at
+                FROM admin_groups 
+                WHERE is_active = 1
+                ORDER BY created_at DESC
+            ''')
+            results = cursor.fetchall()
+            return [
+                {
+                    'group_id': row[0],
+                    'group_name': row[1],
+                    'added_by': row[2],
+                    'created_at': row[3]
+                }
+                for row in results
+            ]
     
     def upsert_user(self, user_id: str, nickname: str = None, card: str = None, 
                    group_id: str = None, group_name: str = None):

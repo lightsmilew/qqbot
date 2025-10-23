@@ -20,7 +20,7 @@ class TriggerConfig:
         self.command_triggers = [
             "/help", "/clear", "/sessions", "/stats", "/search", "/new",
             "/blacklist", "/word", "/violations", "/recalls", "/filter", "/persona",
-            "/trigger", "/group", "/banned", "/data"
+            "/trigger", "/group", "/banned", "/admin", "/data"
         ]
         
         # 是否启用@触发

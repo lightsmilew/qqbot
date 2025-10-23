@@ -8,8 +8,11 @@ from data.database import DatabaseManager
 from datetime import datetime
 
 class SessionManager:
-    def __init__(self, db_path: str = "qqbot_sessions.db"):
-        self.db = DatabaseManager(db_path)
+    def __init__(self, db_path: str = "qqbot_sessions.db", db_instance: DatabaseManager = None):
+        if db_instance:
+            self.db = db_instance
+        else:
+            self.db = DatabaseManager(db_path)
         self.max_context_length = 10  # 最大上下文消息数量
     
     def get_or_create_session(self, user_id: str, group_id: str = None, 
