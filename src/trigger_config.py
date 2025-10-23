@@ -13,21 +13,21 @@ class TriggerConfig:
     def __init__(self):
         # 默认触发词配置（名称触发）
         self.trigger_words = [
-            "小喵", "喵喵", "机器人", "bot", "AI", "助手",
-            "小雅", "小乐", "小暴", "小专", "小助手"
+            "小喵","bot"
         ]
         
         # 命令触发词（以/开头）
         self.command_triggers = [
             "/help", "/clear", "/sessions", "/stats", "/search", "/new",
-            "/blacklist", "/word", "/violations", "/recalls", "/filter", "/persona"
+            "/blacklist", "/word", "/violations", "/recalls", "/filter", "/persona",
+            "/trigger", "/group", "/banned", "/data"
         ]
         
         # 是否启用@触发
         self.enable_at_trigger = True
         
         # 是否启用关键词触发（名称触发）
-        self.enable_keyword_trigger = False
+        self.enable_keyword_trigger = True
         
         # 是否启用命令触发
         self.enable_command_trigger = True

@@ -107,26 +107,30 @@ class DeepSeekAPI:
     def __init__(self, api_key: str):
         self.client = OpenAI(api_key=api_key,base_url="https://api.deepseek.com")
         self.current_persona = "猫娘"  # 默认人格
-        
+    #发送消息，不带上下文-->暂未使用
     def send_message(self, message: str) -> str:
+        # 使用当前人格的提示词
+        prompt = prompts.get(self.current_persona)
+        
         response = self.client.chat.completions.create(
             model="deepseek-chat",
             messages=[
-                {"role": "user", "content": self.modify_content("猫娘", message)}
+                {"role": "user", "content": prompt},
+                {"role": "user", "content": message}
             ]
         )
         return response.choices[0].message.content
     
     def send_message_with_context(self, message: str, context: List[Dict], 
-                                 prompt_key: str = "猫娘", custom_prompt: str = None) -> str:
+                                 custom_prompt: str = None, image_urls: List[str] = None) -> str:
         """
         发送带上下文的消息
         
         Args:
             message: 当前用户消息
             context: 历史对话上下文
-            prompt_key: 提示词类型
             custom_prompt: 自定义提示词
+            image_urls: 图片URL列表
         
         Returns:
             AI回复内容
@@ -134,24 +138,35 @@ class DeepSeekAPI:
         # 构建消息历史
         messages = []
 
-        # 使用优化的猫娘提示词
+        # 使用当前人格的提示词
         prompt = prompts.get(self.current_persona)
         
         # 如果有自定义提示词，添加到系统提示词中
         if custom_prompt:
             prompt = f"{prompt}\n\n{custom_prompt}"
         
-        messages.append({"role": "system", "content": prompt})
+        messages.append({"role": "user", "content": prompt})
         
         # 添加历史上下文
         messages.extend(context)
         
-        # 添加当前用户消息
-        messages.append({"role": "user", "content": message})
+        # 构建当前用户消息，将图片URL附加在文本后面
+        user_content = message if message else ""
+        
+        # 如果有图片URL，附加到文本后面
+        if image_urls:
+            if user_content:
+                user_content += "\n\n[图片链接："
+                user_content += ", ".join(image_urls)
+                user_content += "]"
+            else:
+                user_content = f"[图片链接：{', '.join(image_urls)}]"
+        
+        messages.append({"role": "user", "content": user_content})
         
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-chat",  # 使用文本模型
                 messages=messages
             )
             return response.choices[0].message.content
@@ -185,16 +200,17 @@ class DeepSeekAPI:
         return context
     
     def send_message_with_session(self, message: str, session_messages: List[Dict],
-                                prompt_key: str = "猫娘", max_context: int = 10, custom_prompt: str = None) -> str:
+                                max_context: int = 10, custom_prompt: str = None,
+                                image_urls: List[str] = None) -> str:
         """
         使用会话历史发送消息
         
         Args:
             message: 当前用户消息
             session_messages: 会话消息历史
-            prompt_key: 提示词类型
             max_context: 最大上下文消息数量
             custom_prompt: 自定义提示词
+            image_urls: 图片URL列表
         
         Returns:
             AI回复内容
@@ -203,7 +219,7 @@ class DeepSeekAPI:
         context = self.build_conversation_context(session_messages, max_context)
         
         # 发送带上下文的消息
-        return self.send_message_with_context(message, context, prompt_key, custom_prompt)
+        return self.send_message_with_context(message, context, custom_prompt, image_urls)
     
     def summarize_group_messages(self, group_messages: str) -> str:
         """
@@ -230,7 +246,7 @@ class DeepSeekAPI:
             response = self.client.chat.completions.create(
                 model="deepseek-chat",
                 messages=[
-                    {"role": "user", "content": prompts.get("猫娘")},
+                    {"role": "user", "content": prompts.get(self.current_persona)},
                     {"role": "user", "content": summary_prompt}
                 ]
             )
@@ -258,5 +274,5 @@ class DeepSeekAPI:
         if persona_name and persona_name in prompts:
             self.current_persona = persona_name
         
-        return self.send_message_with_context(message, [], self.current_persona)
+        return self.send_message_with_context(message, [])
     

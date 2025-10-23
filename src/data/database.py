@@ -85,13 +85,27 @@ class DatabaseManager:
                 )
             ''')
             
+            # 创建违禁图片表
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS banned_images (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    image_file TEXT UNIQUE,
+                    image_hash TEXT,
+                    violation_reason TEXT,
+                    severity TEXT CHECK(severity IN ('warning', 'block', 'mute')),
+                    added_by TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_active BOOLEAN DEFAULT 1
+                )
+            ''')
+            
             # 创建违规记录表
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS violations (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id TEXT,
                     group_id TEXT,
-                    violation_type TEXT CHECK(violation_type IN ('blacklist', 'banned_word')),
+                    violation_type TEXT CHECK(violation_type IN ('blacklist', 'banned_word', 'banned_image')),
                     content TEXT,
                     matched_word TEXT,
                     severity TEXT,
@@ -107,13 +121,75 @@ class DatabaseManager:
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_user_id ON blacklist(user_id)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_group_id ON blacklist(group_id)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_words_word ON banned_words(word)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_images_file ON banned_images(image_file)')
             cursor.execute('CREATE INDEX IF NOT EXISTS idx_violations_user_id ON violations(user_id)')
             
             conn.commit()
+            
+            # 初始化违禁图片数据库
+            self.initialize_banned_images()
     
     def get_connection(self):
         """获取数据库连接"""
         return sqlite3.connect(self.db_path)
+    
+    def initialize_banned_images(self):
+        """初始化违禁图片数据库，添加默认的违禁图片"""
+        print("🚫 开始初始化违禁图片数据库...")
+        
+        # 默认的违禁图片
+        default_banned_images = [
+            {
+                'image_file': 'E675D11597050BAD002636525783163C.jpg',
+                'violation_reason': 'NSFW内容 - 成人内容',
+                'severity': 'block',
+                'added_by': 'system'
+            },
+            {
+                'image_file': 'E1296065A641E6263EEDA93F96722977.jpg',
+                'violation_reason': 'NSFW内容 - 成人内容',
+                'severity': 'block',
+                'added_by': 'system'
+            }
+        ]
+        
+        print(f"📋 准备添加 {len(default_banned_images)} 张默认违禁图片:")
+        for img in default_banned_images:
+            print(f"  - {img['image_file']} ({img['violation_reason']})")
+        
+        # 添加违禁图片到数据库
+        success_count = 0
+        for img in default_banned_images:
+            try:
+                # 检查是否已存在
+                if not self.is_banned_image(img['image_file']):
+                    self.add_banned_image(
+                        image_file=img['image_file'],
+                        violation_reason=img['violation_reason'],
+                        severity=img['severity'],
+                        added_by=img['added_by']
+                    )
+                    print(f"✅ 已添加违禁图片: {img['image_file']}")
+                    success_count += 1
+                else:
+                    print(f"⚠️ 违禁图片已存在: {img['image_file']}")
+            except Exception as e:
+                print(f"❌ 添加失败 {img['image_file']}: {e}")
+        
+        print(f"\n📊 初始化结果:")
+        print(f"  成功: {success_count}/{len(default_banned_images)}")
+        print(f"  失败: {len(default_banned_images) - success_count}/{len(default_banned_images)}")
+        
+        # 验证添加结果
+        print(f"\n🔍 验证数据库中的违禁图片:")
+        all_banned = self.get_all_banned_images()
+        print(f"  数据库中共有 {len(all_banned)} 张违禁图片")
+        
+        for img in all_banned:
+            print(f"  - {img['image_file']} ({img['violation_reason']}) - {img['severity']}")
+        
+        print(f"\n✅ 违禁图片数据库初始化完成！")
+        return success_count
     
     def upsert_user(self, user_id: str, nickname: str = None, card: str = None, 
                    group_id: str = None, group_name: str = None):
@@ -455,6 +531,79 @@ class DatabaseManager:
                         matches.append({'word': word, 'severity': severity})
             
             return matches
+    
+    def add_banned_image(self, image_file: str, violation_reason: str, 
+                        severity: str = "block", added_by: str = "system"):
+        """添加违禁图片"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR REPLACE INTO banned_images (image_file, violation_reason, severity, added_by)
+                VALUES (?, ?, ?, ?)
+            ''', (image_file, violation_reason, severity, added_by))
+            conn.commit()
+    
+    def is_banned_image(self, image_file: str) -> bool:
+        """检查图片是否为违禁图片"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT id FROM banned_images 
+                WHERE image_file = ? AND is_active = 1
+            ''', (image_file,))
+            return cursor.fetchone() is not None
+    
+    def get_banned_image_info(self, image_file: str) -> Optional[Dict]:
+        """获取违禁图片信息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT image_file, violation_reason, severity, added_by, created_at
+                FROM banned_images 
+                WHERE image_file = ? AND is_active = 1
+            ''', (image_file,))
+            result = cursor.fetchone()
+            if result:
+                return {
+                    'image_file': result[0],
+                    'violation_reason': result[1],
+                    'severity': result[2],
+                    'added_by': result[3],
+                    'created_at': result[4]
+                }
+            return None
+    
+    def remove_banned_image(self, image_file: str):
+        """移除违禁图片"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE banned_images SET is_active = 0 
+                WHERE image_file = ?
+            ''', (image_file,))
+            conn.commit()
+    
+    def get_all_banned_images(self) -> List[Dict]:
+        """获取所有违禁图片"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT image_file, violation_reason, severity, added_by, created_at
+                FROM banned_images 
+                WHERE is_active = 1
+                ORDER BY created_at DESC
+            ''')
+            results = cursor.fetchall()
+            return [
+                {
+                    'image_file': row[0],
+                    'violation_reason': row[1],
+                    'severity': row[2],
+                    'added_by': row[3],
+                    'created_at': row[4]
+                }
+                for row in results
+            ]
     
     def record_violation(self, user_id: str, group_id: str, violation_type: str, 
                         content: str, matched_word: str = "", severity: str = "warning"):

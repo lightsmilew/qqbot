@@ -88,9 +88,22 @@ class SessionManager:
                 if msg.get('filtered'):
                     content += f" [已过滤: {msg.get('filter_reason', '')}]"
                 
+                # 构建用户消息，将图片URL附加在文本后面
+                user_content = content
+                
+                # 如果有图片URL，附加到文本后面
+                image_urls = msg.get('image_urls', [])
+                if image_urls:
+                    if user_content:
+                        user_content += "\n\n[图片链接："
+                        user_content += ", ".join(image_urls)
+                        user_content += "]"
+                    else:
+                        user_content = f"[图片链接：{', '.join(image_urls)}]"
+                
                 context.append({
                     'role': 'user',
-                    'content': content
+                    'content': user_content
                 })
             else:
                 # 助手消息保持原样

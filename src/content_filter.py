@@ -127,6 +127,50 @@ class ContentFilter:
         
         return filtered_messages
     
+    def check_banned_image(self, image_file: str, user_id: str, group_id: str = None) -> Dict:
+        """
+        检查图片是否为违禁图
+        
+        Args:
+            image_file: 图片文件名
+            user_id: 用户ID
+            group_id: 群聊ID
+            
+        Returns:
+            {
+                'is_banned': bool,      # 是否为违禁图
+                'severity': str,        # 严重程度
+                'reason': str,         # 违禁原因
+                'action': str          # 建议操作
+            }
+        """
+        # 首先检查数据库中的违禁图片
+        if self.db.is_banned_image(image_file):
+            banned_info = self.db.get_banned_image_info(image_file)
+            if banned_info:
+                return {
+                    'is_banned': True,
+                    'severity': banned_info['severity'],
+                    'reason': banned_info['violation_reason'],
+                    'action': 'delete' if banned_info['severity'] in ['block', 'mute'] else 'warning'
+                }
+        
+        
+        return {
+            'is_banned': False,
+            'severity': 'info',
+            'reason': '',
+            'action': 'pass'
+        }
+    
+    def record_image_violation(self, user_id: str, group_id: str, image_file: str, 
+                              violation_reason: str, severity: str = "block"):
+        """记录图片违规行为"""
+        self.db.record_violation(
+            user_id, group_id, 'banned_image', 
+            f'违禁图片: {image_file}', violation_reason, severity
+        )
+    
     def record_violation(self, user_id: str, group_id: str, content: str, 
                        violation_type: str, matched_word: str = "", severity: str = "warning"):
         """记录违规行为"""

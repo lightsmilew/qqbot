@@ -120,6 +120,39 @@ class WebSocketAPI:
                 await self.send_reply(user_id, "消息包含敏感内容，已被过滤喵~", None)
                 return
         
+        # 图片违禁检测
+        if image_urls:
+            # 从消息数据中提取图片文件名
+            image_files = self.extract_image_files_from_message(data)
+            for image_file in image_files:
+                if image_file:
+                    # 检查是否为违禁图
+                    image_check = self.content_filter.check_banned_image(
+                        image_file, user_id, None
+                    )
+                    
+                    if image_check['is_banned']:
+                        print(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
+                        
+                        # 记录图片违规行为
+                        self.content_filter.record_image_violation(
+                            user_id, None, image_file,
+                            image_check['reason'], image_check['severity']
+                        )
+                        
+                        # 发送警告消息
+                        if image_check['severity'] == 'block':
+                            await self.send_reply(user_id, 
+                                "检测到违禁图片！请遵守使用规范喵~", None)
+                        elif image_check['severity'] == 'mute':
+                            await self.send_reply(user_id, 
+                                "图片内容不当，请注意喵~", None)
+                        else:
+                            await self.send_reply(user_id, 
+                                "图片内容需要审核喵~", None)
+                        
+                        return  # 检测到违禁图后直接返回，不继续处理
+        
         # 处理会话管理命令
         if content.startswith('/'):
             await self.handle_session_command(user_id, content, nickname)
@@ -145,14 +178,14 @@ class WebSocketAPI:
                 reply_content = self.ds_api.send_message_with_session(
                     message=content,
                     session_messages=session_messages,
-                    prompt_key="猫娘",
-                    custom_prompt=custom_prompt
+                    custom_prompt=custom_prompt,
+                    image_urls=image_urls
                 )
             else:
                 reply_content = self.ds_api.send_message_with_session(
                     message=content,
                     session_messages=session_messages,
-                    prompt_key="猫娘"
+                    image_urls=image_urls
                 )
             
             # 添加助手回复到会话
@@ -216,9 +249,48 @@ class WebSocketAPI:
                 await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤喵~", group_id)
                 return
         
-        # 尝试动态更新机器人的群名片（如果群ID可用）
-        if group_id:
-            self.update_bot_card(group_id)
+        
+        # 检查是否是添加违禁图片的命令（发送图片+命令）
+        if content.startswith('/banned ban_image') and image_urls:
+            await self.handle_ban_image_from_message_with_data(sender.get('user_id'), content, data, group_id)
+            return
+        
+        # 图片违禁检测
+        if image_urls:
+            # 从消息数据中提取图片文件名
+            image_files = self.extract_image_files_from_message(data)
+            for image_file in image_files:
+                if image_file:
+                    # 检查是否为违禁图
+                    image_check = self.content_filter.check_banned_image(
+                        image_file, sender.get('user_id'), group_id
+                    )
+                    
+                    if image_check['is_banned']:
+                        print(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
+                        
+                        # 记录图片违规行为
+                        self.content_filter.record_image_violation(
+                            sender.get('user_id'), group_id, image_file,
+                            image_check['reason'], image_check['severity']
+                        )
+                        
+                        # 撤回消息
+                        await self.delete_message(data.get('message_id'))
+                        
+                        # 根据严重程度发送相应回复
+                        if image_check['severity'] == 'block':
+                            await self.send_reply(sender.get('user_id'), 
+                                "检测到违禁图片，消息已撤回！请遵守群规喵~", group_id)
+                        elif image_check['severity'] == 'mute':
+                            await self.send_reply(sender.get('user_id'), 
+                                "图片内容不当，消息已撤回，请注意喵~", group_id)
+                        else:
+                            await self.send_reply(sender.get('user_id'), 
+                                "图片内容需要审核，消息已撤回喵~", group_id)
+                        
+                        return  # 撤回后直接返回，不继续处理
+        
         
         # 获取当前群的机器人群名片
         bot_card = self.get_bot_card(group_id)
@@ -295,14 +367,14 @@ class WebSocketAPI:
                     reply_content = self.ds_api.send_message_with_session(
                         message=content,
                         session_messages=session_messages,
-                        prompt_key="猫娘",
-                        custom_prompt=custom_prompt
+                        custom_prompt=custom_prompt,
+                        image_urls=image_urls
                     )
                 else:
                     reply_content = self.ds_api.send_message_with_session(
                         message=content,
                         session_messages=session_messages,
-                        prompt_key="猫娘"
+                        image_urls=image_urls
                     )
                 
                 # 添加助手回复到会话
@@ -477,12 +549,68 @@ class WebSocketAPI:
             elif cmd == '/group':
                 await self.handle_group_command(user_id, parts, group_id)
                 
+                
+            # 违禁图片管理命令
+            elif cmd == '/banned':
+                await self.handle_banned_image_command(user_id, parts, group_id)
+                
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
                 
         except Exception as e:
             print(f"处理会话命令时出错: {e}")
             await self.send_reply(user_id, "命令处理出错，请稍后再试喵~", group_id)
+    
+    def extract_image_files_from_message(self, data: dict) -> List[str]:
+        """从消息数据中提取图片文件名"""
+        image_files = []
+        try:
+            message_segments = data.get('message', [])
+            for seg in message_segments:
+                if seg.get('type') == 'image':
+                    # 从data.file获取文件名
+                    image_file = seg.get('data', {}).get('file', '')
+                    if image_file:
+                        image_files.append(image_file)
+        except Exception as e:
+            print(f"提取图片文件名失败: {e}")
+        return image_files
+    
+    def extract_image_filename(self, image_url: str) -> str:
+        """从图片URL中提取文件名（保留作为备用方法）"""
+        try:
+            # 从URL中提取文件名
+            # 例如: https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhRWXUqpbX5w6si4NmgitxwIGjjN_BjMECD_CijvpbDHpbmQAzIEcHJvZFCAvaMBWhBiJSJ74y6yU-NrNhl6lGbmegLCxIIBAmd6&rkey=CAQSMB0ek5Nyiavgv7QvEFiFD8-WmQkFkA3TizIBf4fbXHBkb0w8OWuQoqcHh4HBwHNL7A
+            # 提取fileid参数
+            if 'fileid=' in image_url:
+                fileid = image_url.split('fileid=')[1].split('&')[0]
+                return fileid
+            elif 'file=' in image_url:
+                filename = image_url.split('file=')[1].split('&')[0]
+                return filename
+            else:
+                # 尝试从URL路径中提取文件名
+                import urllib.parse
+                parsed_url = urllib.parse.urlparse(image_url)
+                filename = parsed_url.path.split('/')[-1]
+                return filename if filename else ""
+        except Exception as e:
+            print(f"提取图片文件名失败: {e}")
+            return ""
+    
+    async def delete_message(self, message_id: int):
+        """撤回消息"""
+        try:
+            delete_payload = {
+                "action": "delete_msg",
+                "params": {
+                    "message_id": message_id
+                }
+            }
+            await self.send(delete_payload)
+            print(f"已撤回消息 ID: {message_id}")
+        except Exception as e:
+            print(f"撤回消息失败: {e}")
     
     async def send_reply(self, user_id: str, message: str, group_id: str = None):
         """发送回复消息"""
@@ -759,6 +887,7 @@ class WebSocketAPI:
 /help persona    - AI人格命令
 /help trigger    - 触发词管理命令
 /help group      - 群聊统一会话命令
+/help banned     - 违禁图片管理命令
 /help data       - 数据查询命令
 /help all        - 显示所有命令
 
@@ -845,6 +974,21 @@ class WebSocketAPI:
 💡 默认启用统一会话模式
 💡 每个群都有独立的群名片，机器人会根据不同群使用不同的群名片"""
                 
+            elif category == 'banned':
+                help_text = """🚫 违禁图片管理命令：
+
+/banned add <文件名> [原因] [严重程度]     # 添加违禁图片
+/banned remove <文件名>                    # 移除违禁图片
+/banned list                              # 查看违禁图片列表
+/banned info <文件名>                      # 查看违禁图片信息
+/banned ban_image [原因] [严重程度]        # 将当前消息中的图片设为违禁
+
+💡 功能说明：
+- 管理数据库中的违禁图片列表
+- 支持添加、移除、查看违禁图片
+- 发送图片+ /banned ban_image 快速添加违禁图片
+- 严重程度：warning(警告) / mute(禁言) / block(封禁)"""
+                
             elif category == 'all':
                 help_text = """📋 所有命令列表：
 
@@ -862,6 +1006,9 @@ class WebSocketAPI:
 
 👥 群聊统一会话：
 /group mode/status/clear/card
+
+🚫 违禁图片管理：
+/banned add/remove/list/info/ban_image
 
 💡 使用 /help <分类> 查看详细说明"""
                 
@@ -1030,3 +1177,145 @@ class WebSocketAPI:
                 
         else:
             await self.send_reply(user_id, "未知操作，使用 mode/status/clear/card", group_id)
+    
+    
+    async def handle_banned_image_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理违禁图片管理命令"""
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/banned add/remove/list/info/ban_image", group_id)
+            return
+        
+        action = parts[1].lower()
+        
+        if action == 'add':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/banned add <图片文件名> [原因] [严重程度]", group_id)
+                return
+            
+            image_file = parts[2]
+            violation_reason = parts[3] if len(parts) > 3 else "违禁图片"
+            severity = parts[4] if len(parts) > 4 else "block"
+            
+            try:
+                self.content_filter.db.add_banned_image(
+                    image_file=image_file,
+                    violation_reason=violation_reason,
+                    severity=severity,
+                    added_by=str(user_id)
+                )
+                await self.send_reply(user_id, f"✅ 已添加违禁图片: {image_file}", group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 添加失败: {e}", group_id)
+                
+        elif action == 'remove':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/banned remove <图片文件名>", group_id)
+                return
+            
+            image_file = parts[2]
+            try:
+                self.content_filter.db.remove_banned_image(image_file)
+                await self.send_reply(user_id, f"✅ 已移除违禁图片: {image_file}", group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 移除失败: {e}", group_id)
+                
+        elif action == 'list':
+            try:
+                banned_images = self.content_filter.db.get_all_banned_images()
+                if not banned_images:
+                    await self.send_reply(user_id, "📋 数据库中没有违禁图片", group_id)
+                    return
+                
+                result_text = f"📋 违禁图片列表 (共{len(banned_images)}张):\n"
+                for i, img in enumerate(banned_images[:10], 1):  # 只显示前10个
+                    result_text += f"{i}. {img['image_file']}\n"
+                    result_text += f"   原因: {img['violation_reason']}\n"
+                    result_text += f"   严重程度: {img['severity']}\n"
+                    result_text += f"   添加者: {img['added_by']}\n\n"
+                
+                if len(banned_images) > 10:
+                    result_text += f"... 还有 {len(banned_images) - 10} 张图片"
+                
+                await self.send_reply(user_id, result_text, group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 获取列表失败: {e}", group_id)
+                
+        elif action == 'info':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/banned info <图片文件名>", group_id)
+                return
+            
+            image_file = parts[2]
+            try:
+                info = self.content_filter.db.get_banned_image_info(image_file)
+                if info:
+                    result_text = f"""🔍 违禁图片信息：
+文件名: {info['image_file']}
+原因: {info['violation_reason']}
+严重程度: {info['severity']}
+添加者: {info['added_by']}
+添加时间: {info['created_at']}"""
+                else:
+                    result_text = f"❌ 未找到违禁图片: {image_file}"
+                
+                await self.send_reply(user_id, result_text, group_id)
+            except Exception as e:
+                await self.send_reply(user_id, f"❌ 获取信息失败: {e}", group_id)
+                
+        elif action == 'ban_image':
+            # 处理发送图片+命令的快速添加方式
+            await self.handle_ban_image_from_message(user_id, parts, group_id)
+                
+        else:
+            await self.send_reply(user_id, "未知操作，使用 add/remove/list/info/ban_image", group_id)
+    
+    async def handle_ban_image_from_message(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理从消息中提取图片并添加为违禁图片（无消息数据版本）"""
+        try:
+            await self.send_reply(user_id, "❌ 此功能需要在发送图片时使用，请发送图片+ /banned ban_image [原因] [严重程度]", group_id)
+                
+        except Exception as e:
+            print(f"处理 ban_image 命令时出错: {e}")
+            await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
+    
+    async def handle_ban_image_from_message_with_data(self, user_id: str, content: str, data: dict, group_id: str = None):
+        """处理从消息中提取图片并添加为违禁图片（有消息数据版本）"""
+        try:
+            # 从消息数据中提取图片文件名
+            image_files = self.extract_image_files_from_message(data)
+            
+            if not image_files:
+                await self.send_reply(user_id, "❌ 未找到图片文件", group_id)
+                return
+            
+            # 解析命令参数
+            parts = content.split()
+            violation_reason = parts[2] if len(parts) > 2 else "违禁图片"
+            severity = parts[3] if len(parts) > 3 else "block"
+            
+            # 添加每张图片到违禁图片数据库
+            success_count = 0
+            for image_file in image_files:
+                try:
+                    self.content_filter.db.add_banned_image(
+                        image_file=image_file,
+                        violation_reason=violation_reason,
+                        severity=severity,
+                        added_by=str(user_id)
+                    )
+                    success_count += 1
+                    print(f"已添加违禁图片: {image_file}")
+                except Exception as e:
+                    print(f"添加违禁图片失败 {image_file}: {e}")
+            
+            if success_count > 0:
+                await self.send_reply(user_id, 
+                    f"✅ 已添加 {success_count} 张违禁图片到数据库\n"
+                    f"原因: {violation_reason}\n"
+                    f"严重程度: {severity}", group_id)
+            else:
+                await self.send_reply(user_id, "❌ 添加违禁图片失败", group_id)
+                
+        except Exception as e:
+            print(f"处理 /banned ban_image 命令时出错: {e}")
+            await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
