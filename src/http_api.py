@@ -106,3 +106,15 @@ def get_group_member_info(group_id, user_id, no_cache=True):
     except Exception as e:
         print(f"获取群成员信息时出错: {e}")
         return None
+def set_group_ban(group_id, user_id, duration=60):
+    url = f"{BASE_URL}/set_group_ban"
+    payload = json.dumps({
+        "group_id": group_id,
+        "user_id": user_id,
+        "duration": duration
+    })
+    headers = {
+        'Content-Type': 'application/json'
+    }
+    response = requests.request("POST", url, headers=headers, data=payload)
+    return response.json()

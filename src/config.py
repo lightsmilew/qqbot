@@ -19,7 +19,7 @@ ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
 # 人格配置
 AVAILABLE_PERSONAS = ["猫娘", "专业助手", "御姐", "柯南"]  # 可用人格列表
-DEFAULT_PERSONA = "御姐"  # 默认人格
+DEFAULT_PERSONA = "猫娘"  # 默认人格
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
@@ -45,6 +45,10 @@ ENABLE_MASTER_PERMISSIONS = True  # 启用主人权限
 DEFAULT_ADMIN_GROUPS = [
     {
         'group_id': '701192278',
+        'group_name': '默认管理员群聊'
+    },
+    {
+        'group_id': '334600759',
         'group_name': '默认管理员群聊'
     }
 ]

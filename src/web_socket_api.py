@@ -28,7 +28,7 @@ class WebSocketAPI:
         self.trigger_config = TriggerConfig()
         self.bot_cards = {}  # 存储每个群的群名片 {group_id: card}
         self.default_bot_card = '浅笑'  # 默认群名片
-        self.enable_group_conversation = True  # 启用群聊统一会话
+        self.enable_group_conversation = True  # 启用群聊统一会话      
         self._initialize_all_group_cards()
         print("✅ WebSocketAPI 初始化完成")
     
@@ -65,7 +65,13 @@ class WebSocketAPI:
                 self.bot_cards[group_id] = self.default_bot_card
     
     async def connect(self):
-        self.connection = await websockets.connect(self.uri)
+        # 使用WebSocket的keepalive机制
+        self.connection = await websockets.connect(
+            self.uri,
+            ping_interval=60,  # 每60秒发送ping
+            ping_timeout=10,   # ping超时时间
+            close_timeout=10   # 关闭超时时间
+        )
 
     async def send(self, message):
         if self.connection is None:
@@ -80,10 +86,10 @@ class WebSocketAPI:
         handle_message: 一个异步函数，接收消息内容作为参数。
         """
         if self.connection is None:
-            await self.connect()
+            await self.connect()      
         try:
             async for msg in self.connection:
-                data = json.loads(msg)
+                data = json.loads(msg)               
                 await handle_message(data)
         except websockets.ConnectionClosed:
             print("WebSocket 连接已关闭")
@@ -295,6 +301,7 @@ class WebSocketAPI:
             # 内容过滤检查（仅管理员群聊）
             filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
             if not filter_result['allowed']:
+                await self.delete_message(data.get('message_id'))
                 print(f"内容被过滤: {filter_result['reason']}")
                 # 记录违规行为
                 self.content_filter.record_violation(
@@ -304,11 +311,14 @@ class WebSocketAPI:
                 
                 # 根据严重程度决定是否回复
                 if filter_result['severity'] == 'block':
-                    return  # 直接忽略
+                    http_api.set_group_ban(group_id, sender.get('user_id'), 180)
+                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容(180秒)，已被过滤喵~", group_id)
                 elif filter_result['severity'] == 'mute':
-                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤喵~", group_id)
-                    return
-        
+                    http_api.set_group_ban(group_id, sender.get('user_id'), 60)
+                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容(60秒)，已被过滤喵~", group_id)
+                elif filter_result['severity'] == 'warning':
+                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤,请注意喵~", group_id)
+                return
         
         # 检查是否是添加违禁图片的命令（发送图片+命令）
         if content.startswith('/banned ban_image') and image_urls and str(sender.get('user_id')) == self.master_user_id:

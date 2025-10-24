@@ -7,17 +7,17 @@ import asyncio
 from config import *
 
 async def handle_web_message(data):
-    # 忽略心跳等 meta_event 消息
+    # 处理心跳信息防止连接断开
     if data.get('post_type') == 'meta_event':
         return
-    elif data.get('post_type') == 'notice':
-        # 处理通知消息（如撤回消息）
+        # 处理通知消息
+    elif data.get('post_type') == 'notice':   
         await ws_api.handle_notice_message(data)
     elif data.get('message_type') == 'private':
         await ws_api.handle_private_message(data)
     elif data.get('message_type') == 'group':
         await ws_api.handle_group_message(data)
-    #print("收到消息：", data)
+    print("收到消息：", data)
 
 if __name__ == "__main__":
     print(f"🤖 启动QQ机器人...")
@@ -31,4 +31,7 @@ if __name__ == "__main__":
         deepseek_api=DEEPSEEK_API_KEY,
         master_user_id=MASTER_USER_ID
     )
+    
+    # 使用WebSocket内置keepalive机制（ping_interval=60秒）
+    
     asyncio.run(ws_api.listen(handle_web_message))

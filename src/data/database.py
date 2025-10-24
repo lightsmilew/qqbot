@@ -226,6 +226,11 @@ class DatabaseManager:
                     'group_id': '701192278',
                     'group_name': '默认管理员群聊',
                     'added_by': 'system'
+                },
+                {
+                    'group_id': '334600759',
+                    'group_name': '默认管理员群聊',
+                    'added_by': 'system'
                 }
             ]
         
