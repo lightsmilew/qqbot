@@ -115,7 +115,11 @@ class WebSocketAPI:
                     # 私聊中直接使用QQ号，因为没有群名片
                     content += f"@{at_qq} "
         
-        print(f"[私聊] {nickname}：{content}")
+        # 构建显示内容，如果有图片则添加占位符
+        display_content = content
+        if image_urls:
+            display_content += " [图片]"
+        print(f"[私聊] {nickname}：{display_content}")
         
         # 记录消息内容和ID
         message_id = data.get('message_id')
@@ -268,7 +272,11 @@ class WebSocketAPI:
         nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
         group_id = data.get('group_id')
         group_name = data.get('group_name', '')
-        print(f"[群聊][{group_name}({group_id})] {nickname}：{content}")
+        # 构建显示内容，如果有图片则添加占位符
+        display_content = content
+        if image_urls:
+            display_content += " [图片]"
+        print(f"[群聊][{group_name}({group_id})] {nickname}：{display_content}")
         
         # 缓存消息内容到数据库
         message_id = data.get('message_id')

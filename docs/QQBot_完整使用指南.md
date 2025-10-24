@@ -2,34 +2,39 @@
 
 ## 🎯 系统概述
 
-这是一个功能完整的QQ机器人系统，集成了会话管理、内容过滤、黑名单管理、违禁词检测、撤回消息处理等功能。
+这是一个功能完整的QQ机器人系统，集成了会话管理、内容过滤、黑名单管理、违禁词检测、撤回消息处理、AI人格切换、触发词配置等功能。
 
 ## 📁 项目结构
 
 ```
 QQBot/
-├── main.py                 # 主程序入口
-├── web_socket_api.py       # WebSocket消息处理
-├── deepseek_api.py         # DeepSeek AI API集成
-├── session_manager.py      # 会话管理
-├── database.py            # 数据库管理
-├── content_filter.py      # 内容过滤和黑名单
-├── http_api.py            # HTTP API接口
-├── tools.py               # 工具函数
-├── db_maintenance.py      # 数据库维护工具
-└── qqbot_sessions.db      # SQLite数据库文件
+├── src/
+│   ├── main.py                 # 主程序入口
+│   ├── web_socket_api.py       # WebSocket消息处理
+│   ├── deepseek_api.py         # DeepSeek AI API集成
+│   ├── session_manager.py      # 会话管理
+│   ├── data/
+│   │   ├── database.py         # 数据库管理
+│   │   └── db_maintenance.py  # 数据库维护工具
+│   ├── content_filter.py      # 内容过滤和黑名单
+│   ├── http_api.py            # HTTP API接口
+│   ├── tools.py               # 工具函数
+│   ├── trigger_config.py      # 触发词配置
+│   └── config.py              # 配置文件
+├── docs/                      # 文档目录
+└── qqbot_sessions.db          # SQLite数据库文件
 ```
 
 ## 🚀 快速开始
 
 ### 1. 启动机器人
 ```bash
-python main.py
+python src/main.py
 ```
 
 ### 2. 数据库维护
 ```bash
-python db_maintenance.py
+python src/data/db_maintenance.py
 ```
 
 ## 💬 会话管理系统
@@ -39,6 +44,7 @@ python db_maintenance.py
 - **上下文记忆**：AI能记住之前的对话内容（最多10条消息）
 - **私聊/群聊分离**：不同场景的会话独立管理
 - **图片支持**：保存和传递图片URL
+- **群聊统一会话**：支持群聊中的多用户连续对话
 
 ### 会话管理命令
 
@@ -64,6 +70,67 @@ python db_maintenance.py
 # 群聊使用（需要@机器人）
 用户@机器人: 你好
 机器人@用户: 你好喵~有什么可以帮助你的吗？
+```
+
+## 🤖 AI人格系统
+
+### 可用人格
+
+#### 1. 猫娘（默认）
+- **性格**：活泼可爱，有点调皮，聪明机智，温柔体贴
+- **说话风格**：经常使用"喵~"、"呐~"、"喵呜"等可爱的拟声词
+- **适用场景**：日常聊天，轻松话题
+- **主人身份**：如果有人问主人是谁，回答"浅笑"
+
+#### 2. 专业助手
+- **性格**：专业严谨，知识渊博，逻辑清晰
+- **说话风格**：语言专业准确，逻辑清晰有条理
+- **适用场景**：技术问题，需要专业解答
+
+#### 3. 御姐
+- **性格**：成熟优雅，温柔体贴，智慧过人
+- **说话风格**：语气温柔体贴，展现成熟女性的魅力
+- **适用场景**：需要成熟建议的场景
+- **主人身份**：如果有人问主人是谁，回答"浅笑"
+
+#### 4. 柯南
+- **性格**：聪明机智，善于逻辑推理和分析
+- **说话风格**：善于分析问题，逻辑清晰
+- **适用场景**：需要分析推理的场景
+
+### 人格管理命令
+```
+/persona list                    # 查看可用人格
+/persona switch <人格名>         # 切换AI人格
+/persona current                # 查看当前人格
+```
+
+## 🎛️ 触发词配置系统
+
+### 触发方式
+
+#### 1. **@触发** (默认启用)
+- 在群聊中@机器人即可触发回复
+- 支持动态群名片检测
+- 自动获取机器人在群聊中的实际群名片
+
+#### 2. **关键词触发** (默认启用)
+- 消息中包含机器人名称即可触发
+- 默认名称：`小喵`, `喵喵`, `机器人`, `bot`, `AI`, `助手`, `小雅`, `小乐`, `小暴`, `小专`, `小助手`
+
+#### 3. **命令触发** (默认启用)
+- 以`/`开头的命令
+- 如：`/help`, `/clear`, `/sessions`等
+
+### 触发词管理命令
+```
+/trigger <操作> [参数]          # 触发词管理
+/trigger add <触发词>           # 添加触发词
+/trigger remove <触发词>        # 移除触发词
+/trigger list                   # 查看触发词列表
+/trigger config <选项> <开/关>  # 配置触发选项
+/trigger info                   # 查看触发词信息
+/trigger update                 # 更新机器人群名片
 ```
 
 ## 🛡️ 内容过滤系统
@@ -114,13 +181,31 @@ python db_maintenance.py
 /word list
 ```
 
+### 违禁图片管理
+
+#### 添加违禁图片
+```
+/banned ban_image              # 发送图片+命令添加违禁图
+```
+
+#### 查看违禁图片列表
+```
+/banned list images
+```
+
+#### 移除违禁图片
+```
+/banned remove image <图片名>
+```
+
 ### 过滤机制
 
 #### 处理流程
 1. **黑名单检查**：优先检查用户是否在黑名单中
 2. **违禁词检测**：检查消息内容是否包含违禁词
-3. **智能处理**：根据严重程度决定处理方式
-4. **记录违规**：自动记录所有违规行为
+3. **违禁图检测**：检查消息中的图片是否为违禁图
+4. **智能处理**：根据严重程度决定处理方式
+5. **记录违规**：自动记录所有违规行为
 
 #### 严重程度说明
 - **warning（警告）**：记录违规行为，但不阻止消息
@@ -140,12 +225,13 @@ python db_maintenance.py
 ### 撤回记录查询
 ```
 /recalls [用户ID] [群号]
+/recall <消息ID>              # 查看特定消息的撤回详情
 ```
 **示例：**
 - `/recalls` - 查看当前群组的所有撤回记录
 - `/recalls 123456789` - 查看用户123456789的撤回记录
 - `/recalls 123456789 334600759` - 查看用户在特定群组的撤回记录
-- `/recalls "" 334600759` - 查看特定群组的所有撤回记录
+- `/recall 1976496318` - 查看特定消息的撤回详情
 
 ### 过滤统计
 ```
@@ -154,6 +240,7 @@ python db_maintenance.py
 显示：
 - 黑名单用户数量
 - 违禁词数量
+- 违禁图片数量
 - 总违规记录数
 - 今日违规数
 
@@ -184,7 +271,8 @@ CREATE TABLE sessions (
     context TEXT,                 -- 会话上下文(JSON)
     created_at TIMESTAMP,         -- 创建时间
     updated_at TIMESTAMP,         -- 更新时间
-    is_active BOOLEAN             -- 是否活跃
+    is_active BOOLEAN,            -- 是否活跃
+    is_group_conversation BOOLEAN -- 是否为群聊统一会话
 );
 ```
 
@@ -228,16 +316,50 @@ CREATE TABLE banned_words (
 );
 ```
 
+#### 违禁图片表 (banned_images)
+```sql
+CREATE TABLE banned_images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT UNIQUE,           -- 图片文件名
+    added_by TEXT,                  -- 添加者
+    created_at TIMESTAMP,           -- 创建时间
+    is_active BOOLEAN               -- 是否活跃
+);
+```
+
+#### 管理员群聊表 (admin_groups)
+```sql
+CREATE TABLE admin_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT UNIQUE,           -- 群组ID
+    group_name TEXT,                -- 群组名称
+    added_by TEXT,                  -- 添加者
+    created_at TIMESTAMP,           -- 创建时间
+    is_active BOOLEAN               -- 是否活跃
+);
+```
+
 #### 违规记录表 (violations)
 ```sql
 CREATE TABLE violations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id TEXT,                   -- 用户ID
     group_id TEXT,                  -- 群ID
-    violation_type TEXT,            -- 违规类型
+    violation_type TEXT,            -- 违规类型 (blacklist/banned_word/banned_image/recall)
     content TEXT,                   -- 违规内容
-    matched_word TEXT,              -- 匹配的违禁词
-    severity TEXT,                  -- 严重程度
+    matched_word TEXT,              -- 匹配的违禁词/消息ID
+    severity TEXT,                   -- 严重程度
+    created_at TIMESTAMP            -- 创建时间
+);
+```
+
+#### 消息缓存表 (message_cache)
+```sql
+CREATE TABLE message_cache (
+    message_id TEXT PRIMARY KEY,    -- 消息ID
+    user_id TEXT,                   -- 用户ID
+    group_id TEXT,                  -- 群ID
+    content TEXT,                   -- 消息内容
     created_at TIMESTAMP            -- 创建时间
 );
 ```
@@ -246,19 +368,19 @@ CREATE TABLE violations (
 
 #### 备份数据库
 ```python
-from db_maintenance import backup_database
+from src.data.db_maintenance import backup_database
 backup_database()
 ```
 
 #### 清理旧数据
 ```python
-from db_maintenance import cleanup_old_data
+from src.data.db_maintenance import cleanup_old_data
 cleanup_old_data(30)  # 清理30天前的数据
 ```
 
 #### 显示统计信息
 ```python
-from db_maintenance import show_database_stats
+from src.data.db_maintenance import show_database_stats
 show_database_stats()
 ```
 
@@ -268,29 +390,33 @@ show_database_stats()
 - **会话管理命令**：所有用户都可以使用
 - **内容过滤命令**：只有特定用户（1529182157）可以使用
 - **数据查询命令**：只有特定用户（1529182157）可以使用
+- **管理员群聊**：只有管理员群聊才启用内容过滤功能
 
 ### 触发机制
 - **私聊**：任何以 `/` 开头的消息都会触发命令处理
-- **群聊**：只有特定用户可以使用命令，无需@机器人
+- **群聊**：支持@触发、关键词触发、命令触发等多种方式
 
 ## 🔍 撤回消息处理
 
 ### 功能特性
 - **自动检测**：监听所有撤回消息
+- **内容记录**：自动记录撤回消息的原始内容
 - **静默记录**：只记录到数据库，不发送警告
 - **灵活查询**：支持按用户和群组查询
 - **数据统计**：完整的撤回记录分析
 
 ### 处理流程
 1. **接收通知**：检测到撤回消息
-2. **权限检查**：跳过特定用户的撤回记录
-3. **数据记录**：将撤回信息存储到数据库
-4. **日志输出**：在控制台输出撤回信息
-5. **静默处理**：不发送任何群聊或私聊消息
+2. **内容获取**：从消息缓存中获取原始内容
+3. **权限检查**：跳过特定用户的撤回记录
+4. **数据记录**：将撤回信息存储到数据库
+5. **日志输出**：在控制台输出撤回信息
+6. **静默处理**：不发送任何群聊或私聊消息
 
 ### 查询命令
 ```
-/recalls [用户ID] [群号]
+/recalls [用户ID] [群号]        # 查看撤回记录列表
+/recall <消息ID>               # 查看特定消息的撤回详情
 ```
 
 ## 📈 使用场景
@@ -334,7 +460,57 @@ show_database_stats()
 /sessions
 ```
 
+### 场景4：AI人格管理
+```
+# 查看可用人格
+/persona list
+
+# 切换人格
+/persona switch 专业助手
+
+# 查看当前人格
+/persona current
+```
+
 ## ⚙️ 配置说明
+
+### 配置文件 (config.py)
+```python
+# WebSocket连接配置
+WEBSOCKET_URI = "ws://localhost:8080"
+
+# DeepSeek API配置
+DEEPSEEK_API_KEY = "your_api_key_here"
+
+# 主人账号配置
+MASTER_USER_ID = "1529182157"
+
+# 机器人配置
+DEFAULT_BOT_CARD = "小喵助手"
+ENABLE_GROUP_CONVERSATION = True
+
+# AI人格配置
+AVAILABLE_PERSONAS = ["猫娘", "专业助手", "御姐", "柯南"]
+DEFAULT_PERSONA = "猫娘"
+
+# 触发词配置
+ENABLE_AT_TRIGGER = True
+ENABLE_KEYWORD_TRIGGER = True
+ENABLE_COMMAND_TRIGGER = True
+
+# 内容过滤配置
+ENABLE_CONTENT_FILTER = True
+ENABLE_IMAGE_FILTER = True
+
+# 管理员群聊配置
+ENABLE_ADMIN_GROUPS = True
+DEFAULT_ADMIN_GROUPS = [
+    {
+        'group_id': '701192278',
+        'group_name': '默认管理员群聊'
+    }
+]
+```
 
 ### 会话配置
 ```python
@@ -375,11 +551,21 @@ def cleanup_old_data(days: int = 30):  # 清理30天前的数据
 - 检查消息类型是否为 `notice`
 - 查看控制台日志输出
 
+#### 5. 图片处理问题
+- 检查图片URL是否有效
+- 查看控制台是否有图片处理错误
+
+#### 6. 触发词不工作
+- 使用 `/trigger info` 检查配置
+- 确认触发方式已启用
+- 检查消息内容是否匹配触发词
+
 ### 调试方法
 1. 查看控制台日志输出
 2. 检查数据库连接和表结构
 3. 验证命令参数格式
 4. 使用 `/filter stats` 检查系统状态
+5. 使用 `/trigger info` 检查触发词配置
 
 ## 📞 技术支持
 
@@ -389,6 +575,7 @@ def cleanup_old_data(days: int = 30):  # 清理30天前的数据
 - 数据库操作日志
 - 错误信息
 - 撤回记录日志
+- 图片处理日志
 
 ### 数据备份
 ```bash
@@ -396,7 +583,7 @@ def cleanup_old_data(days: int = 30):  # 清理30天前的数据
 cp qqbot_sessions.db qqbot_sessions_backup.db
 
 # 使用维护工具备份
-python db_maintenance.py
+python src/data/db_maintenance.py
 ```
 
 ### 性能优化
@@ -404,6 +591,7 @@ python db_maintenance.py
 2. **索引优化**：数据库自动创建必要索引
 3. **查询限制**：限制查询结果数量
 4. **缓存机制**：会话上下文缓存
+5. **消息缓存**：自动缓存消息内容用于撤回查询
 
 ## 🔮 未来扩展
 
@@ -412,12 +600,16 @@ python db_maintenance.py
 - 添加机器学习进行异常检测
 - 支持撤回消息内容恢复
 - 集成更多AI模型
+- 支持更多AI人格
+- 增强图片识别能力
 
 ### 扩展建议
 - 自定义命令处理
 - 插件系统
 - 多群组管理
 - 数据分析报告
+- 用户行为分析
+- 智能推荐系统
 
 ## 📝 更新日志
 
@@ -436,6 +628,26 @@ python db_maintenance.py
 - 权限控制优化
 - 性能提升
 - 文档整合
+
+### v1.3.0 - AI人格系统
+- 多个人格选择
+- 智能人格切换
+- 个性化回复
+
+### v1.4.0 - 触发词配置
+- 灵活的触发词配置
+- 动态群名片检测
+- 多种触发方式
+
+### v1.5.0 - 图片处理
+- 违禁图片检测
+- 图片内容记录
+- 撤回消息内容恢复
+
+### v1.6.0 - 权限分离
+- 管理员群聊功能
+- 权限分级管理
+- 内容过滤权限控制
 
 ---
 

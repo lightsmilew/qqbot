@@ -155,10 +155,10 @@ class DatabaseManager:
             conn.commit()
             
             # 初始化违禁图片数据库
-            banned_images_total = self.initialize_banned_images()
+            self.initialize_banned_images()
             
             # 初始化管理员群聊数据库
-            admin_groups_total = self.initialize_admin_groups()
+            self.initialize_admin_groups()
             
             
             # 标记为已初始化
