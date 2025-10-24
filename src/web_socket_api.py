@@ -94,6 +94,27 @@ class WebSocketAPI:
         except websockets.ConnectionClosed:
             print("WebSocket 连接已关闭")
 
+    def _is_management_command(self, content: str) -> bool:
+        """检查是否是管理命令"""
+        if not content.startswith('/'):
+            return False
+        
+        # 获取命令部分
+        parts = content.split()
+        if not parts:
+            return False
+        
+        command = parts[0].lower()
+        
+        # 管理命令列表
+        management_commands = [
+            '/help', '/clear', '/sessions', '/stats', '/search', '/new',
+            '/blacklist', '/word', '/violations', '/recalls', '/filter', 
+            '/persona', '/trigger', '/group', '/banned', '/admin'
+        ]
+        
+        return command in management_commands
+    
     def _create_user_specific_context(self, session_messages, current_user_id):
         """为特定用户创建会话上下文，替换主人的特殊提示词"""
         try:
@@ -159,22 +180,23 @@ class WebSocketAPI:
         if message_id and content:
             self.record_message(user_id, None, str(message_id), content)
         
-        # 内容过滤检查
-        filter_result = self.content_filter.filter_content(user_id, content)
-        if not filter_result['allowed']:
-            print(f"内容被过滤: {filter_result['reason']}")
-            # 记录违规行为
-            self.content_filter.record_violation(
-                user_id, None, content, 'banned_word', 
-                ','.join(filter_result['matched_words']), filter_result['severity']
-            )
-            
-            # 根据严重程度决定是否回复
-            if filter_result['severity'] == 'block':
-                return  # 直接忽略
-            elif filter_result['severity'] == 'mute':
-                await self.send_reply(user_id, "消息包含敏感内容，已被过滤喵~", None)
-                return
+        # 内容过滤检查（跳过命令）
+        if not self._is_management_command(content):
+            filter_result = self.content_filter.filter_content(user_id, content)
+            if not filter_result['allowed']:
+                print(f"内容被过滤: {filter_result['reason']}")
+                # 记录违规行为
+                self.content_filter.record_violation(
+                    user_id, None, content, 'banned_word', 
+                    ','.join(filter_result['matched_words']), filter_result['severity']
+                )
+                
+                # 根据严重程度决定是否回复
+                if filter_result['severity'] == 'block':
+                    return  # 直接忽略
+                elif filter_result['severity'] == 'mute':
+                    await self.send_reply(user_id, "消息包含敏感内容，已被过滤喵~", None)
+                    return
         
         # 图片违禁检测
         if image_urls:
@@ -325,27 +347,28 @@ class WebSocketAPI:
         is_admin_group = self.session_manager.db.is_admin_group(group_id)
         
         if is_admin_group:
-            # 内容过滤检查（仅管理员群聊）
-            filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
-            if not filter_result['allowed']:
-                await self.delete_message(data.get('message_id'))
-                print(f"内容被过滤: {filter_result['reason']}")
-                # 记录违规行为
-                self.content_filter.record_violation(
-                    sender.get('user_id'), group_id, content, 'banned_word', 
-                    ','.join(filter_result['matched_words']), filter_result['severity']
-                )
-                
-                # 根据严重程度决定是否回复
-                if filter_result['severity'] == 'block':
-                    http_api.set_group_ban(group_id, sender.get('user_id'), 180)
-                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容(180秒)，已被过滤喵~", group_id)
-                elif filter_result['severity'] == 'mute':
-                    http_api.set_group_ban(group_id, sender.get('user_id'), 60)
-                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容(60秒)，已被过滤喵~", group_id)
-                elif filter_result['severity'] == 'warning':
-                    await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤,请注意喵~", group_id)
-                return
+            # 内容过滤检查（仅管理员群聊，跳过命令）
+            if not self._is_management_command(content):
+                filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
+                if not filter_result['allowed']:
+                    await self.delete_message(data.get('message_id'))
+                    print(f"内容被过滤: {filter_result['reason']}")
+                    # 记录违规行为
+                    self.content_filter.record_violation(
+                        sender.get('user_id'), group_id, content, 'banned_word', 
+                        ','.join(filter_result['matched_words']), filter_result['severity']
+                    )
+                    
+                    # 根据严重程度决定是否回复
+                    if filter_result['severity'] == 'block':
+                        http_api.set_group_ban(group_id, sender.get('user_id'), 180)
+                        await self.send_reply(sender.get('user_id'), "消息包含敏感内容(180秒)，已被过滤喵~", group_id)
+                    elif filter_result['severity'] == 'mute':
+                        http_api.set_group_ban(group_id, sender.get('user_id'), 60)
+                        await self.send_reply(sender.get('user_id'), "消息包含敏感内容(60秒)，已被过滤喵~", group_id)
+                    elif filter_result['severity'] == 'warning':
+                        await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤,请注意喵~", group_id)
+                    return
         
         # 检查是否是添加违禁图片的命令（发送图片+命令）
         if content.startswith('/banned ban_image') and image_urls and str(sender.get('user_id')) == self.master_user_id:
