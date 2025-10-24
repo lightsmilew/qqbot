@@ -17,7 +17,7 @@ async def handle_web_message(data):
         await ws_api.handle_private_message(data)
     elif data.get('message_type') == 'group':
         await ws_api.handle_group_message(data)
-    print("收到消息：", data)
+    #print("收到消息：", data)
 
 if __name__ == "__main__":
     print(f"🤖 启动QQ机器人...")

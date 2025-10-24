@@ -94,6 +94,28 @@ class WebSocketAPI:
         except websockets.ConnectionClosed:
             print("WebSocket 连接已关闭")
 
+    def _create_user_specific_context(self, session_messages, current_user_id):
+        """为特定用户创建会话上下文，过滤掉主人的特殊提示词"""
+        try:
+            user_specific_messages = []
+            
+            for message in session_messages:
+                # 跳过系统消息和主人的特殊提示词
+                if message.get('role') == 'user':
+                    # 检查是否是主人的特殊提示词
+                    content = message.get('content', '')
+                    if '我是你的主人' in content and str(current_user_id) != self.master_user_id:
+                        # 对于非主人用户，跳过主人的特殊提示词
+                        continue
+                
+                user_specific_messages.append(message)
+            
+            return user_specific_messages
+            
+        except Exception as e:
+            print(f"❌ 创建用户特定上下文失败: {e}")
+            return session_messages  # 出错时返回原始消息
+    
     async def close(self):
         if self.connection is not None:
             await self.connection.close()
@@ -431,7 +453,9 @@ class WebSocketAPI:
             
             try:
                 # 检查是否是主人
-                if str(sender.get('user_id')) == self.master_user_id:
+                is_master = str(sender.get('user_id')) == self.master_user_id
+                
+                if is_master:
                     # 为主人添加特殊提示词
                     custom_prompt = "我是你的主人浅笑"
                     reply_content = self.ds_api.send_message_with_session(
@@ -441,11 +465,21 @@ class WebSocketAPI:
                         image_urls=image_urls
                     )
                 else:
-                    reply_content = self.ds_api.send_message_with_session(
-                        message=content,
-                        session_messages=session_messages,
-                        image_urls=image_urls
-                    )
+                    # 对于非主人用户，在群聊统一会话模式下需要特殊处理
+                    if self.enable_group_conversation:
+                        # 为当前用户创建临时的会话上下文，不包含主人的特殊提示词
+                        user_specific_messages = self._create_user_specific_context(session_messages, sender.get('user_id'))
+                        reply_content = self.ds_api.send_message_with_session(
+                            message=content,
+                            session_messages=user_specific_messages,
+                            image_urls=image_urls
+                        )
+                    else:
+                        reply_content = self.ds_api.send_message_with_session(
+                            message=content,
+                            session_messages=session_messages,
+                            image_urls=image_urls
+                        )
                 
                 # 添加助手回复到会话
                 if self.enable_group_conversation:
