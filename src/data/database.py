@@ -390,11 +390,22 @@ class DatabaseManager:
         """获取用户的活跃会话ID"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('''
-                SELECT session_id FROM sessions 
-                WHERE user_id = ? AND group_id = ? AND is_active = 1
-                ORDER BY updated_at DESC LIMIT 1
-            ''', (user_id, group_id or ''))
+            
+            # 如果是群聊统一会话，查找群聊的会话
+            if group_id:
+                cursor.execute('''
+                    SELECT session_id FROM sessions 
+                    WHERE group_id = ? AND is_group_conversation = 1 AND is_active = 1
+                    ORDER BY updated_at DESC LIMIT 1
+                ''', (group_id,))
+            else:
+                # 普通私聊会话
+                cursor.execute('''
+                    SELECT session_id FROM sessions 
+                    WHERE user_id = ? AND group_id IS NULL AND is_active = 1
+                    ORDER BY updated_at DESC LIMIT 1
+                ''', (user_id,))
+            
             result = cursor.fetchone()
             return result[0] if result else None
     

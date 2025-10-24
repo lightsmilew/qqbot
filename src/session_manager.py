@@ -178,11 +178,46 @@ class SessionManager:
     
     def clear_session(self, user_id: str, group_id: str = None):
         """清除用户会话"""
-        session_id = self.db.get_active_session(user_id, group_id)
-        if session_id:
-            self.db.clear_session(session_id)
-            return True
-        return False
+        try:
+            # 如果是群聊统一会话模式，清除整个群聊的会话
+            if group_id and self.enable_group_conversation:
+                return self.clear_group_conversation(group_id)
+            
+            # 普通会话清除
+            session_id = self.db.get_active_session(user_id, group_id)
+            if session_id:
+                self.db.clear_session(session_id)
+                return True
+            return False
+        except Exception as e:
+            print(f"❌ 清除会话失败: {e}")
+            return False
+    
+    def clear_group_conversation(self, group_id: str):
+        """清除群聊统一会话"""
+        try:
+            with self.db.get_connection() as conn:
+                cursor = conn.cursor()
+                # 删除群聊统一会话的所有消息
+                cursor.execute('''
+                    DELETE FROM messages 
+                    WHERE session_id IN (
+                        SELECT session_id FROM sessions 
+                        WHERE group_id = ? AND is_group_conversation = 1
+                    )
+                ''', (group_id,))
+                
+                # 删除群聊统一会话记录
+                cursor.execute('''
+                    DELETE FROM sessions 
+                    WHERE group_id = ? AND is_group_conversation = 1
+                ''', (group_id,))
+                
+                conn.commit()
+                return True
+        except Exception as e:
+            print(f"❌ 清除群聊统一会话失败: {e}")
+            return False
     
     def get_user_sessions(self, user_id: str, limit: int = 10) -> List[Dict]:
         """获取用户会话列表"""

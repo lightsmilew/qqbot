@@ -95,20 +95,25 @@ class WebSocketAPI:
             print("WebSocket 连接已关闭")
 
     def _create_user_specific_context(self, session_messages, current_user_id):
-        """为特定用户创建会话上下文，过滤掉主人的特殊提示词"""
+        """为特定用户创建会话上下文，替换主人的特殊提示词"""
         try:
             user_specific_messages = []
             
             for message in session_messages:
-                # 跳过系统消息和主人的特殊提示词
+                # 处理系统消息和主人的特殊提示词
                 if message.get('role') == 'user':
-                    # 检查是否是主人的特殊提示词
                     content = message.get('content', '')
+                    # 检查是否是主人的特殊提示词
                     if '我是你的主人' in content and str(current_user_id) != self.master_user_id:
-                        # 对于非主人用户，跳过主人的特殊提示词
-                        continue
-                
-                user_specific_messages.append(message)
+                        # 对于非主人用户，将主人的特殊提示词替换为非主人的提示词
+                        modified_content = content.replace('我是你的主人浅笑', '我不是你主人')
+                        modified_message = message.copy()
+                        modified_message['content'] = modified_content
+                        user_specific_messages.append(modified_message)
+                    else:
+                        user_specific_messages.append(message)
+                else:
+                    user_specific_messages.append(message)
             
             return user_specific_messages
             
@@ -547,11 +552,24 @@ class WebSocketAPI:
                 await self.handle_help_command(user_id, parts, group_id)
                 
             elif cmd == '/clear':
-                success = self.session_manager.clear_session(user_id, group_id)
-                if success:
-                    await self.send_reply(user_id, "会话已清除喵~", group_id)
-                else:
-                    await self.send_reply(user_id, "没有找到活跃会话喵~", group_id)
+                try:
+                    if group_id and self.enable_group_conversation:
+                        # 群聊统一会话模式
+                        success = self.session_manager.clear_group_conversation(group_id)
+                        if success:
+                            await self.send_reply(user_id, f"群聊 {group_id} 的统一会话已清除喵~", group_id)
+                        else:
+                            await self.send_reply(user_id, "没有找到群聊会话喵~", group_id)
+                    else:
+                        # 普通会话模式
+                        success = self.session_manager.clear_session(user_id, group_id)
+                        if success:
+                            await self.send_reply(user_id, "会话已清除喵~", group_id)
+                        else:
+                            await self.send_reply(user_id, "没有找到活跃会话喵~", group_id)
+                except Exception as e:
+                    print(f"❌ 清除会话时出错: {e}")
+                    await self.send_reply(user_id, "清除会话失败，请稍后再试喵~", group_id)
                     
             elif cmd == '/sessions':
                 sessions = self.session_manager.get_user_sessions(user_id, 5)
