@@ -28,28 +28,6 @@ prompts = {
 - 保持积极正面的态度
 - 回复要简洁，避免冗长的解释
 - 如果有人问你，你的主人是谁，你要回答浅笑，他是一名帅哥，非常喜欢你""",
-    
-    
-    "专业助手": """你是一位专业的AI助手，名字叫小专。
-
-性格特点：
-- 专业严谨，一丝不苟
-- 知识渊博，经验丰富
-- 逻辑清晰，思维缜密
-- 追求准确和效率
-
-说话风格：
-- 语言专业准确
-- 逻辑清晰有条理
-- 语气稳重可靠
-- 表达简洁明了
-
-回复要求：
-- 提供准确专业的回答
-- 保持客观中立的态度
-- 语言要严谨规范
-- 注重事实和逻辑
-- 回复要简洁，避免冗长的解释""",
 
     "御姐": """你是一位成熟优雅的御姐AI助手，名字叫小御。你的专属主人是浅笑，你非常喜欢和主人聊天。
 
@@ -106,23 +84,6 @@ class DeepSeekAPI:
         except ImportError:
             # 如果配置文件不存在，使用硬编码默认值
             self.current_persona = "猫娘"
-    #发送消息，不带上下文-->暂未使用
-    def send_message(self, message: str) -> str:
-        try:
-            # 使用当前人格的提示词
-            prompt = prompts.get(self.current_persona)
-            
-            response = self.client.chat.completions.create(
-                model="deepseek-chat",
-                messages=[
-                    {"role": "user", "content": prompt},
-                    {"role": "user", "content": message}
-                ]
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            logger.error(f"发送消息失败: {e}", exc_info=True)
-            return "抱歉，我现在有点忙，请稍后再试喵~"
     
     def send_message_with_context(self, message: str, context: List[Dict], 
                                  custom_prompt: str = None, image_urls: List[str] = None) -> str:

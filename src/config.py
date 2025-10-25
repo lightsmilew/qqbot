@@ -18,17 +18,17 @@ DEFAULT_BOT_CARD = "浅笑"  # 默认群名片
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
 # 人格配置
-AVAILABLE_PERSONAS = ["猫娘", "专业助手", "御姐", "柯南"]  # 可用人格列表
-DEFAULT_PERSONA = "御姐"  # 默认人格
+AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南"]  # 可用人格列表
+DEFAULT_PERSONA = "猫娘"  # 默认人格
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
 
 # 会话配置
-MAX_CONTEXT_LENGTH = 10  # 最大上下文消息数量
+MAX_CONTEXT_LENGTH = 20  # 最大上下文消息数量
 
 # 触发词配置
-TRIGGER_WORDS = ["小喵","小御" "bot"]  # 关键词触发词
+TRIGGER_WORDS = ["小喵","小御", "bot"]  # 关键词触发词
 ENABLE_AT_TRIGGER = True  # 启用@触发
 ENABLE_KEYWORD_TRIGGER = True  # 启用关键词触发
 ENABLE_COMMAND_TRIGGER = True  # 启用命令触发

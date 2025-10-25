@@ -4,12 +4,11 @@
 内容过滤和黑名单管理模块
 """
 
-import re
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict
 from data.database import DatabaseManager
 
 class ContentFilter:

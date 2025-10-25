@@ -1,4 +1,3 @@
-from re import U
 import websockets
 import json
 import sys

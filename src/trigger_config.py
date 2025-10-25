@@ -5,7 +5,7 @@
 """
 
 import re
-from typing import List, Dict, Optional
+from typing import List, Dict
 
 class TriggerConfig:
     """触发词配置类"""

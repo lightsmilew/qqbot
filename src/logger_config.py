@@ -7,7 +7,6 @@
 import logging
 import os
 from logging.handlers import RotatingFileHandler
-from datetime import datetime
 from logging import Formatter
 import time
 
