@@ -187,7 +187,7 @@ class WebSocketAPI:
             
             for message in session_messages:
                 # 处理系统消息和主人的特殊提示词
-                if message.get('role') == 'user':
+                if message.get('role') == 'system':
                     content = message.get('content', '')
                     # 检查是否是主人的特殊提示词
                     if '我是你的主人' in content and str(current_user_id) != self.master_user_id:

@@ -110,7 +110,7 @@ class DeepSeekAPI:
             if custom_prompt:
                 prompt = f"{prompt}\n\n{custom_prompt}"
             
-            messages.append({"role": "user", "content": prompt})
+            messages.append({"role": "system", "content": prompt})
             
             # 添加历史上下文
             messages.extend(context)
@@ -219,7 +219,7 @@ class DeepSeekAPI:
             response = self.client.chat.completions.create(
                 model="deepseek-chat",
                 messages=[
-                    {"role": "user", "content": prompts.get(self.current_persona)},
+                    {"role": "system", "content": prompts.get(self.current_persona)},
                     {"role": "user", "content": summary_prompt}
                 ]
             )
