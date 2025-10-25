@@ -16,7 +16,7 @@ class CSTFormatter(Formatter):
     
     def formatTime(self, record, datefmt=None):
         # 获取东八区时间戳
-        ct = time.localtime(record.created + 8 * 3600)  # 加上8小时偏移
+        ct = time.localtime(record.created)  # 直接使用本地时间
         if datefmt:
             s = time.strftime(datefmt, ct)
         else:
