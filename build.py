@@ -49,12 +49,12 @@ class QQBotBuilder:
         """复制项目文件"""
         print("Copying project files...")
         
-        # 复制src目录（排除临时文件）
+        # 复制src目录（排除临时文件和logs文件夹）
         if self.src_dir.exists():
-            exclude_dirs = ["__pycache__", ".pytest_cache", ".mypy_cache", ".coverage"]
-            exclude_files = ["*.pyc", "*.pyo", "*.pyd", ".DS_Store", "Thumbs.db"]
+            exclude_dirs = ["__pycache__", ".pytest_cache", ".mypy_cache", ".coverage", "logs"]
+            exclude_files = ["*.pyc", "*.pyo", "*.pyd", ".DS_Store", "Thumbs.db", "*.log"]
             self.copy_tree_exclude(self.src_dir, self.temp_dir / "src", exclude_dirs, exclude_files)
-            print("Copied src directory (excluded temp files)")
+            print("Copied src directory (excluded temp files and logs folder)")
         
         # 复制requirements.txt
         req_file = self.project_root / "requirements.txt"

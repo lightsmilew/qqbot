@@ -3,6 +3,7 @@ import websockets
 import json
 import sys
 import os
+import asyncio
 from typing import Optional
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -14,6 +15,11 @@ from content_filter import ContentFilter
 from trigger_config import TriggerConfig
 from data.database import DatabaseManager
 from typing import List, Dict
+from logger_config import get_logger
+
+# 获取日志记录器
+logger = get_logger('websocket')
+
 class WebSocketAPI:
     def __init__(self, uri, deepseek_api=None, master_user_id="1529182157"):
         self.uri = uri
@@ -28,9 +34,14 @@ class WebSocketAPI:
         self.trigger_config = TriggerConfig()
         self.bot_cards = {}  # 存储每个群的群名片 {group_id: card}
         self.default_bot_card = '浅笑'  # 默认群名片
-        self.enable_group_conversation = True  # 启用群聊统一会话      
+        self.enable_group_conversation = True  # 启用群聊统一会话
+        self._send_lock = asyncio.Lock()  # 添加发送锁，确保并发安全
+        self._response_queue = asyncio.Queue()  # API响应队列
+        self._message_queue = asyncio.Queue()  # 消息通知队列
+        self._listen_task = None  # 监听任务
+        self._message_handler = None  # 消息处理回调
         self._initialize_all_group_cards()
-        print("✅ WebSocketAPI 初始化完成")
+        logger.info("✅ WebSocketAPI 初始化完成")
     
     def _initialize_all_group_cards(self):
         """初始化所有群的群名片"""
@@ -38,6 +49,7 @@ class WebSocketAPI:
             group_cards = http_api.initialize_group_cards()
             self.bot_cards.update(group_cards)
         except Exception as e:
+            logger.error(f"❌ 群名片初始化失败: {e}")
             print(f"❌ 群名片初始化失败: {e}")
     
     def get_bot_card(self, group_id: str = None) -> str:
@@ -54,12 +66,15 @@ class WebSocketAPI:
                 card = http_api.get_bot_card(group_id=group_id)
                 if card and card != self.default_bot_card:
                     self.bot_cards[group_id] = card
+                    logger.info(f"更新群 {group_id} 的机器人群名片: {card}")
                     print(f"更新群 {group_id} 的机器人群名片: {card}")
                 else:
                     # 如果获取失败，使用默认群名片
                     self.bot_cards[group_id] = self.default_bot_card
+                    logger.info(f"群 {group_id} 使用默认群名片: {self.default_bot_card}")
                     print(f"群 {group_id} 使用默认群名片: {self.default_bot_card}")
         except Exception as e:
+            logger.error(f"更新群 {group_id} 的机器人群名片失败: {e}")
             print(f"更新群 {group_id} 的机器人群名片失败: {e}")
             if group_id:
                 self.bot_cards[group_id] = self.default_bot_card
@@ -74,25 +89,82 @@ class WebSocketAPI:
         )
 
     async def send(self, message):
-        if self.connection is None:
-            await self.connect()
-        await self.connection.send(json.dumps(message))
-        response = await self.connection.recv()
-        return json.loads(response)
+        """发送消息（从队列获取响应）"""
+        async with self._send_lock:  # 使用锁确保并发安全
+            if self.connection is None:
+                await self.connect()
+            # 确保监听任务已启动
+            if self._listen_task is None or self._listen_task.done():
+                self._listen_task = asyncio.create_task(self._listen_loop())
+            
+            await self.connection.send(json.dumps(message))
+            # 从响应队列获取响应
+            response = await self._response_queue.get()
+            return json.loads(response)
 
+    async def _listen_loop(self):
+        """内部监听循环，将消息分类放入不同队列"""
+        try:
+            async for msg in self.connection:
+                try:
+                    data = json.loads(msg)
+                    # 检查是否是消息通知（有post_type字段）
+                    if data.get('post_type') is not None:
+                        # 这是消息通知，放入消息队列
+                        await self._message_queue.put(msg)
+                    else:
+                        # 这是API响应，放入响应队列
+                        await self._response_queue.put(msg)
+                except json.JSONDecodeError:
+                    # 如果无法解析JSON，可能不是标准的API响应或消息
+                    # 尝试放入响应队列（让调用者处理）
+                    await self._response_queue.put(msg)
+                except Exception as e:
+                    logger.error(f"处理消息时出错: {e}", exc_info=True)
+        except websockets.ConnectionClosed:
+            logger.warning("WebSocket 连接已关闭")
+            print("WebSocket 连接已关闭")
+        except asyncio.CancelledError:
+            logger.info("监听循环被取消")
+        except Exception as e:
+            logger.error(f"监听循环出错: {e}", exc_info=True)
+    
     async def listen(self, handle_message):
         """
         持续监听服务端消息，并根据消息内容调用 handle_message 回调处理。
         handle_message: 一个异步函数，接收消息内容作为参数。
         """
         if self.connection is None:
-            await self.connect()      
+            await self.connect()
+        
+        self._message_handler = handle_message
+        
+        # 启动监听任务
+        self._listen_task = asyncio.create_task(self._listen_loop())
+        
         try:
-            async for msg in self.connection:
-                data = json.loads(msg)               
-                await handle_message(data)
+            # 从消息队列消费并处理
+            while True:
+                try:
+                    msg = await asyncio.wait_for(self._message_queue.get(), timeout=1.0)
+                    data = json.loads(msg)
+                    await handle_message(data)
+                except asyncio.TimeoutError:
+                    # 超时继续循环
+                    continue
         except websockets.ConnectionClosed:
+            logger.warning("WebSocket 连接已关闭")
             print("WebSocket 连接已关闭")
+            # 取消监听任务
+            if self._listen_task and not self._listen_task.done():
+                self._listen_task.cancel()
+        except asyncio.CancelledError:
+            # 正常取消
+            pass
+        except Exception as e:
+            logger.error(f"监听消息时出错: {e}", exc_info=True)
+            if self._listen_task and not self._listen_task.done():
+                self._listen_task.cancel()
 
     def _is_management_command(self, content: str) -> bool:
         """检查是否是管理命令"""
@@ -139,6 +211,7 @@ class WebSocketAPI:
             return user_specific_messages
             
         except Exception as e:
+            logger.error(f"❌ 创建用户特定上下文失败: {e}", exc_info=True)
             print(f"❌ 创建用户特定上下文失败: {e}")
             return session_messages  # 出错时返回原始消息
     
@@ -280,6 +353,7 @@ class WebSocketAPI:
             await self.send(reply)
             
         except Exception as e:
+            logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
             print(f"处理私聊消息时出错: {e}")
             # 发送错误回复
             error_reply = {
@@ -320,6 +394,7 @@ class WebSocketAPI:
                             content += f"@{at_qq} "
                     except Exception as e:
                         # 如果获取群成员信息失败，使用QQ号
+                        logger.warning(f"获取群成员信息失败: {e}")
                         print(f"获取群成员信息失败: {e}")
                         content += f"@{at_qq} "
         
@@ -545,6 +620,7 @@ class WebSocketAPI:
                 await self.send(reply)
                 
             except Exception as e:
+                logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
                 print(f"处理群聊消息时出错: {e}")
                 # 发送错误回复
                 error_reply = {
@@ -591,6 +667,7 @@ class WebSocketAPI:
                         else:
                             await self.send_reply(user_id, "没有找到活跃会话喵~", group_id)
                 except Exception as e:
+                    logger.error(f"❌ 清除会话时出错: {e}", exc_info=True)
                     print(f"❌ 清除会话时出错: {e}")
                     await self.send_reply(user_id, "清除会话失败，请稍后再试喵~", group_id)
                     
@@ -730,6 +807,7 @@ class WebSocketAPI:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
                 
         except Exception as e:
+            logger.error(f"处理会话命令时出错: {e}", exc_info=True)
             print(f"处理会话命令时出错: {e}")
             await self.send_reply(user_id, "命令处理出错，请稍后再试喵~", group_id)
     
@@ -745,30 +823,10 @@ class WebSocketAPI:
                     if image_file:
                         image_files.append(image_file)
         except Exception as e:
+            logger.error(f"提取图片文件名失败: {e}", exc_info=True)
             print(f"提取图片文件名失败: {e}")
         return image_files
-    
-    def extract_image_filename(self, image_url: str) -> str:
-        """从图片URL中提取文件名（保留作为备用方法）"""
-        try:
-            # 从URL中提取文件名
-            # 例如: https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhRWXUqpbX5w6si4NmgitxwIGjjN_BjMECD_CijvpbDHpbmQAzIEcHJvZFCAvaMBWhBiJSJ74y6yU-NrNhl6lGbmegLCxIIBAmd6&rkey=CAQSMB0ek5Nyiavgv7QvEFiFD8-WmQkFkA3TizIBf4fbXHBkb0w8OWuQoqcHh4HBwHNL7A
-            # 提取fileid参数
-            if 'fileid=' in image_url:
-                fileid = image_url.split('fileid=')[1].split('&')[0]
-                return fileid
-            elif 'file=' in image_url:
-                filename = image_url.split('file=')[1].split('&')[0]
-                return filename
-            else:
-                # 尝试从URL路径中提取文件名
-                import urllib.parse
-                parsed_url = urllib.parse.urlparse(image_url)
-                filename = parsed_url.path.split('/')[-1]
-                return filename if filename else ""
-        except Exception as e:
-            print(f"提取图片文件名失败: {e}")
-            return ""
+   
     
     async def delete_message(self, message_id: int):
         """撤回消息"""
@@ -780,8 +838,10 @@ class WebSocketAPI:
                 }
             }
             await self.send(delete_payload)
+            logger.info(f"已撤回消息 ID: {message_id}")
             print(f"已撤回消息 ID: {message_id}")
         except Exception as e:
+            logger.error(f"撤回消息失败: {e}", exc_info=True)
             print(f"撤回消息失败: {e}")
     
     async def send_reply(self, user_id: str, message: str, group_id: str = None):
@@ -822,6 +882,7 @@ class WebSocketAPI:
         elif notice_type == 'friend_recall':
             await self.handle_friend_recall(data)
         else:
+            logger.warning(f"未处理的通知类型: {notice_type}")
             print(f"未处理的通知类型: {notice_type}")
     
     async def handle_group_recall(self, data):
@@ -876,6 +937,7 @@ class WebSocketAPI:
                 ''', (message_id, user_id, group_id, content))
                 conn.commit()
         except Exception as e:
+            logger.error(f"记录消息失败: {e}", exc_info=True)
             print(f"记录消息失败: {e}")
 
     def get_message_by_id(self, message_id: str) -> Optional[str]:
@@ -889,6 +951,7 @@ class WebSocketAPI:
                 row = cursor.fetchone()
                 return row[0] if row else None
         except Exception as e:
+            logger.error(f"获取消息内容失败: {e}", exc_info=True)
             print(f"获取消息内容失败: {e}")
             return None
 
@@ -910,6 +973,7 @@ class WebSocketAPI:
                 ''', (user_id, group_id, 'recall', content, message_id, 'info'))
                 conn.commit()
         except Exception as e:
+            logger.error(f"记录撤回行为失败: {e}", exc_info=True)
             print(f"记录撤回行为失败: {e}")
     
     def get_recall_records(self, user_id: str = None, group_id: str = None, limit: int = 50) -> List[Dict]:
@@ -962,6 +1026,7 @@ class WebSocketAPI:
                     })
                 return results
         except Exception as e:
+            logger.error(f"获取撤回记录失败: {e}", exc_info=True)
             print(f"获取撤回记录失败: {e}")
             return []
     
@@ -1377,6 +1442,7 @@ class WebSocketAPI:
                         conn.commit()
                     await self.send_reply(user_id, f"已清除群聊 {group_id} 的统一会话历史", group_id)
                 except Exception as e:
+                    logger.error(f"清除群聊会话失败: {e}", exc_info=True)
                     await self.send_reply(user_id, f"清除群聊会话失败：{e}", group_id)
             else:
                 await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
@@ -1413,6 +1479,7 @@ class WebSocketAPI:
                 self._initialize_all_group_cards()
                 await self.send_reply(user_id, f"✅ 群名片重新初始化完成，共加载 {len(self.bot_cards)} 个群", group_id)
             except Exception as e:
+                logger.error(f"❌ 群名片初始化失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 群名片初始化失败: {e}", group_id)
                 
         else:
@@ -1445,6 +1512,7 @@ class WebSocketAPI:
                 )
                 await self.send_reply(user_id, f"✅ 已添加违禁图片: {image_file}", group_id)
             except Exception as e:
+                logger.error(f"添加违禁图片失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 添加失败: {e}", group_id)
                 
         elif action == 'remove':
@@ -1457,6 +1525,7 @@ class WebSocketAPI:
                 self.content_filter.db.remove_banned_image(image_file)
                 await self.send_reply(user_id, f"✅ 已移除违禁图片: {image_file}", group_id)
             except Exception as e:
+                logger.error(f"移除违禁图片失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 移除失败: {e}", group_id)
                 
         elif action == 'list':
@@ -1478,6 +1547,7 @@ class WebSocketAPI:
                 
                 await self.send_reply(user_id, result_text, group_id)
             except Exception as e:
+                logger.error(f"获取违禁图片列表失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 获取列表失败: {e}", group_id)
                 
         elif action == 'info':
@@ -1500,6 +1570,7 @@ class WebSocketAPI:
                 
                 await self.send_reply(user_id, result_text, group_id)
             except Exception as e:
+                logger.error(f"获取违禁图片信息失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 获取信息失败: {e}", group_id)
                 
         elif action == 'ban_image':
@@ -1515,6 +1586,7 @@ class WebSocketAPI:
             await self.send_reply(user_id, "❌ 此功能需要在发送图片时使用，请发送图片+ /banned ban_image [原因] [严重程度]", group_id)
                 
         except Exception as e:
+            logger.error(f"处理 ban_image 命令时出错: {e}", exc_info=True)
             print(f"处理 ban_image 命令时出错: {e}")
             await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
     
@@ -1544,8 +1616,10 @@ class WebSocketAPI:
                         added_by=str(user_id)
                     )
                     success_count += 1
+                    logger.info(f"已添加违禁图片: {image_file}")
                     print(f"已添加违禁图片: {image_file}")
                 except Exception as e:
+                    logger.error(f"添加违禁图片失败 {image_file}: {e}", exc_info=True)
                     print(f"添加违禁图片失败 {image_file}: {e}")
             
             if success_count > 0:
@@ -1557,6 +1631,7 @@ class WebSocketAPI:
                 await self.send_reply(user_id, "❌ 添加违禁图片失败", group_id)
                 
         except Exception as e:
+            logger.error(f"处理 /banned ban_image 命令时出错: {e}", exc_info=True)
             print(f"处理 /banned ban_image 命令时出错: {e}")
             await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
     
@@ -1589,6 +1664,7 @@ class WebSocketAPI:
                 )
                 await self.send_reply(user_id, f"✅ 已添加管理员群聊: {target_group_id}", group_id)
             except Exception as e:
+                logger.error(f"添加管理员群聊失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 添加失败: {e}", group_id)
                 
         elif action == 'remove':
@@ -1601,6 +1677,7 @@ class WebSocketAPI:
                 self.session_manager.db.remove_admin_group(target_group_id)
                 await self.send_reply(user_id, f"✅ 已移除管理员群聊: {target_group_id}", group_id)
             except Exception as e:
+                logger.error(f"移除管理员群聊失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 移除失败: {e}", group_id)
                 
         elif action == 'list':
@@ -1620,6 +1697,7 @@ class WebSocketAPI:
                 
                 await self.send_reply(user_id, result_text, group_id)
             except Exception as e:
+                logger.error(f"获取管理员群聊列表失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 获取列表失败: {e}", group_id)
                 
         elif action == 'info':
@@ -1641,6 +1719,7 @@ class WebSocketAPI:
                 
                 await self.send_reply(user_id, result_text, group_id)
             except Exception as e:
+                logger.error(f"获取管理员群聊信息失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 获取信息失败: {e}", group_id)
                 
         elif action == 'status':
@@ -1658,6 +1737,7 @@ class WebSocketAPI:
                 
                 await self.send_reply(user_id, status_text, group_id)
             except Exception as e:
+                logger.error(f"获取管理员群聊状态失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 获取状态失败: {e}", group_id)
                 
         else:

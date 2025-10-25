@@ -6,6 +6,10 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from typing import List, Dict, Optional
 from data.database import DatabaseManager
 from datetime import datetime
+from logger_config import get_logger
+
+# 获取日志记录器
+logger = get_logger('session_manager')
 
 class SessionManager:
     def __init__(self, db_path: str = "qqbot_sessions.db", db_instance: DatabaseManager = None):
@@ -190,6 +194,7 @@ class SessionManager:
                 return True
             return False
         except Exception as e:
+            logger.error(f"❌ 清除会话失败: {e}", exc_info=True)
             print(f"❌ 清除会话失败: {e}")
             return False
     
@@ -216,6 +221,7 @@ class SessionManager:
                 conn.commit()
                 return True
         except Exception as e:
+            logger.error(f"❌ 清除群聊统一会话失败: {e}", exc_info=True)
             print(f"❌ 清除群聊统一会话失败: {e}")
             return False
     

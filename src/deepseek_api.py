@@ -1,5 +1,9 @@
 from openai import OpenAI
 from typing import List, Dict
+from logger_config import get_logger
+
+# 获取日志记录器
+logger = get_logger('deepseek_api')
 
 prompts = {
     "猫娘": """你是一只可爱的猫娘AI助手，名字叫小喵。你的专属主人是浅笑，你非常喜欢和主人聊天。
@@ -104,17 +108,21 @@ class DeepSeekAPI:
             self.current_persona = "猫娘"
     #发送消息，不带上下文-->暂未使用
     def send_message(self, message: str) -> str:
-        # 使用当前人格的提示词
-        prompt = prompts.get(self.current_persona)
-        
-        response = self.client.chat.completions.create(
-            model="deepseek-chat",
-            messages=[
-                {"role": "user", "content": prompt},
-                {"role": "user", "content": message}
-            ]
-        )
-        return response.choices[0].message.content
+        try:
+            # 使用当前人格的提示词
+            prompt = prompts.get(self.current_persona)
+            
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {"role": "user", "content": prompt},
+                    {"role": "user", "content": message}
+                ]
+            )
+            return response.choices[0].message.content
+        except Exception as e:
+            logger.error(f"发送消息失败: {e}", exc_info=True)
+            return "抱歉，我现在有点忙，请稍后再试喵~"
     
     def send_message_with_context(self, message: str, context: List[Dict], 
                                  custom_prompt: str = None, image_urls: List[str] = None) -> str:
@@ -130,43 +138,43 @@ class DeepSeekAPI:
         Returns:
             AI回复内容
         """
-        # 构建消息历史
-        messages = []
-
-        # 使用当前人格的提示词
-        prompt = prompts.get(self.current_persona)
-        
-        # 如果有自定义提示词，添加到系统提示词中
-        if custom_prompt:
-            prompt = f"{prompt}\n\n{custom_prompt}"
-        
-        messages.append({"role": "user", "content": prompt})
-        
-        # 添加历史上下文
-        messages.extend(context)
-        
-        # 构建当前用户消息，将图片URL附加在文本后面
-        user_content = message if message else ""
-        
-        # 如果有图片URL，附加到文本后面
-        if image_urls:
-            if user_content:
-                user_content += "\n\n[图片链接："
-                user_content += ", ".join(image_urls)
-                user_content += "]"
-            else:
-                user_content = f"[图片链接：{', '.join(image_urls)}]"
-        
-        messages.append({"role": "user", "content": user_content})
-        
         try:
+            # 构建消息历史
+            messages = []
+
+            # 使用当前人格的提示词
+            prompt = prompts.get(self.current_persona)
+            
+            # 如果有自定义提示词，添加到系统提示词中
+            if custom_prompt:
+                prompt = f"{prompt}\n\n{custom_prompt}"
+            
+            messages.append({"role": "user", "content": prompt})
+            
+            # 添加历史上下文
+            messages.extend(context)
+            
+            # 构建当前用户消息，将图片URL附加在文本后面
+            user_content = message if message else ""
+            
+            # 如果有图片URL，附加到文本后面
+            if image_urls:
+                if user_content:
+                    user_content += "\n\n[图片链接："
+                    user_content += ", ".join(image_urls)
+                    user_content += "]"
+                else:
+                    user_content = f"[图片链接：{', '.join(image_urls)}]"
+            
+            messages.append({"role": "user", "content": user_content})
+            
             response = self.client.chat.completions.create(
                 model="deepseek-chat",  # 使用文本模型
                 messages=messages
             )
             return response.choices[0].message.content
         except Exception as e:
-            print(f"DeepSeek API调用失败: {e}")
+            logger.error(f"发送带上下文的消息失败: {e}", exc_info=True)
             return "抱歉，我现在有点忙，请稍后再试喵~"
     
     def build_conversation_context(self, session_messages: List[Dict], 
@@ -181,18 +189,22 @@ class DeepSeekAPI:
         Returns:
             格式化的消息上下文
         """
-        # 限制上下文长度
-        recent_messages = session_messages[-max_context:] if len(session_messages) > max_context else session_messages
-        
-        # 转换为AI模型需要的格式
-        context = []
-        for msg in recent_messages:
-            context.append({
-                'role': msg['role'],
-                'content': msg['content']
-            })
-        
-        return context
+        try:
+            # 限制上下文长度
+            recent_messages = session_messages[-max_context:] if len(session_messages) > max_context else session_messages
+            
+            # 转换为AI模型需要的格式
+            context = []
+            for msg in recent_messages:
+                context.append({
+                    'role': msg['role'],
+                    'content': msg['content']
+                })
+            
+            return context
+        except Exception as e:
+            logger.error(f"构建对话上下文失败: {e}", exc_info=True)
+            return []
     
     def send_message_with_session(self, message: str, session_messages: List[Dict],
                                 max_context: int = 10, custom_prompt: str = None,
@@ -210,11 +222,15 @@ class DeepSeekAPI:
         Returns:
             AI回复内容
         """
-        # 构建上下文
-        context = self.build_conversation_context(session_messages, max_context)
-        
-        # 发送带上下文的消息
-        return self.send_message_with_context(message, context, custom_prompt, image_urls)
+        try:
+            # 构建上下文
+            context = self.build_conversation_context(session_messages, max_context)
+            
+            # 发送带上下文的消息
+            return self.send_message_with_context(message, context, custom_prompt, image_urls)
+        except Exception as e:
+            logger.error(f"使用会话历史发送消息失败: {e}", exc_info=True)
+            return "抱歉，我现在有点忙，请稍后再试喵~"
     
     def summarize_group_messages(self, group_messages: str) -> str:
         """
@@ -226,8 +242,9 @@ class DeepSeekAPI:
         Returns:
             总结内容
         """
-        summary_prompt = f"""请总结以下群聊消息记录，并选出语言行为最逆天的用户。每一行代表一条消息，格式为[用户名]：[消息内容]。请不要重复我发给你的群聊记录。
-        内容长度可以变长一点，尽量把内容总结清楚细致。
+        try:
+            summary_prompt = f"""请总结以下群聊消息记录，并选出语言行为最逆天的用户。每一行代表一条消息，格式为[用户名]：[消息内容]。请不要重复我发给你的群聊记录。
+            内容长度可以变长一点，尽量把内容总结清楚细致。
 
 语言行为逆天的特征包括：
 - 说话逻辑混乱，前言不搭后语
@@ -237,8 +254,7 @@ class DeepSeekAPI:
 - 说话方式特别奇怪或搞笑
 
 {group_messages}"""
-        
-        try:
+            
             response = self.client.chat.completions.create(
                 model="deepseek-chat",
                 messages=[
@@ -248,6 +264,7 @@ class DeepSeekAPI:
             )
             return response.choices[0].message.content
         except Exception as e:
+            logger.error(f"总结群聊消息失败: {e}", exc_info=True)
             return "抱歉，总结群聊消息时出错了喵~"
     
     def get_available_personas(self) -> List[str]:
@@ -260,16 +277,27 @@ class DeepSeekAPI:
         except ImportError:
             # 如果配置文件不存在，使用硬编码的prompts
             return list(prompts.keys())
+        except Exception as e:
+            logger.error(f"获取可用人格列表失败: {e}", exc_info=True)
+            return list(prompts.keys())
     
     def switch_persona(self, persona_name: str) -> bool:
         """切换AI人格"""
-        if persona_name in prompts:
-            self.current_persona = persona_name
-            return True
-        return False
+        try:
+            if persona_name in prompts:
+                self.current_persona = persona_name
+                return True
+            return False
+        except Exception as e:
+            logger.error(f"切换AI人格失败: {e}", exc_info=True)
+            return False
     
     def get_current_persona(self) -> str:
         """获取当前人格"""
-        return self.current_persona
+        try:
+            return self.current_persona
+        except Exception as e:
+            logger.error(f"获取当前人格失败: {e}", exc_info=True)
+            return "猫娘"
     
     
