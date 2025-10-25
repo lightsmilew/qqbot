@@ -10,9 +10,16 @@ import shutil
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from database import DatabaseManager
 from session_manager import SessionManager
+
+# 定义东八区
+CST = timezone(timedelta(hours=8))
+
+def get_cst_now():
+    """获取东八区当前时间"""
+    return datetime.now(CST)
 
 def backup_database(db_path: str = "qqbot_sessions.db"):
     """备份数据库"""
@@ -20,7 +27,7 @@ def backup_database(db_path: str = "qqbot_sessions.db"):
         print("数据库文件不存在")
         return False
     
-    backup_name = f"qqbot_sessions_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+    backup_name = f"qqbot_sessions_backup_{get_cst_now().strftime('%Y%m%d_%H%M%S')}.db"
     shutil.copy2(db_path, backup_name)
     print(f"数据库已备份到: {backup_name}")
     return True
@@ -78,7 +85,7 @@ def export_user_data(user_id: str):
     # 导出每个会话
     export_data = {
         'user_id': user_id,
-        'export_time': datetime.now().isoformat(),
+        'export_time': get_cst_now().isoformat(),
         'sessions': []
     }
     
@@ -88,7 +95,7 @@ def export_user_data(user_id: str):
     
     # 保存到文件
     import json
-    filename = f"user_{user_id}_export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+    filename = f"user_{user_id}_export_{get_cst_now().strftime('%Y%m%d_%H%M%S')}.json"
     with open(filename, 'w', encoding='utf-8') as f:
         json.dump(export_data, f, ensure_ascii=False, indent=2)
     

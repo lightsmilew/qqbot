@@ -1,8 +1,15 @@
 import sqlite3
 import json
 from datetime import datetime
-from typing import List, Dict, Optional, Tuple
-import os
+from typing import List, Dict, Optional
+from logger_config import get_logger
+
+# 获取日志记录器
+logger = get_logger('database')
+
+def get_current_timestamp():
+    """获取当前时间戳"""
+    return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
 class DatabaseManager:
     def __init__(self, db_path: str = "qqbot_sessions.db"):
@@ -10,163 +17,164 @@ class DatabaseManager:
         self._initialized = False
         self.init_database()
     
+    def get_connection(self):
+        """获取数据库连接"""
+        conn = sqlite3.connect(self.db_path)
+        return conn
+    
     def init_database(self):
         """初始化数据库，创建必要的表"""
         if self._initialized:
             return
-            
-        with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.cursor()
-            
-            # 创建用户表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS users (
-                    user_id TEXT PRIMARY KEY,
-                    nickname TEXT,
-                    card TEXT,
-                    group_id TEXT,
-                    group_name TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
-            
-            # 创建会话表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS sessions (
-                    session_id TEXT PRIMARY KEY,
-                    user_id TEXT,
-                    group_id TEXT,
-                    session_type TEXT CHECK(session_type IN ('private', 'group')),
-                    context TEXT,  -- 存储会话上下文的JSON
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    is_active BOOLEAN DEFAULT 1,
-                    is_group_conversation BOOLEAN DEFAULT 0,  -- 是否为群聊统一会话
-                    FOREIGN KEY (user_id) REFERENCES users (user_id)
-                )
-            ''')
-            
-            # 创建消息表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS messages (
-                    message_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_id TEXT,
-                    user_id TEXT,
-                    role TEXT CHECK(role IN ('user', 'assistant', 'system')),
-                    content TEXT,
-                    message_type TEXT DEFAULT 'text',
-                    image_urls TEXT,  -- 存储图片URL的JSON数组
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    FOREIGN KEY (session_id) REFERENCES sessions (session_id),
-                    FOREIGN KEY (user_id) REFERENCES users (user_id)
-                )
-            ''')
-            
-            # 创建黑名单表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS blacklist (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id TEXT,
-                    group_id TEXT,
-                    reason TEXT,
-                    added_by TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    is_active BOOLEAN DEFAULT 1
-                )
-            ''')
-            
-            # 创建违禁词表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS banned_words (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    word TEXT UNIQUE,
-                    word_type TEXT CHECK(word_type IN ('exact', 'contains', 'regex')),
-                    severity TEXT CHECK(severity IN ('warning', 'block', 'mute')),
-                    added_by TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    is_active BOOLEAN DEFAULT 1
-                )
-            ''')
-            
-            # 创建违禁图片表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS banned_images (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    image_file TEXT UNIQUE,
-                    image_hash TEXT,
-                    violation_reason TEXT,
-                    severity TEXT CHECK(severity IN ('warning', 'block', 'mute')),
-                    added_by TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    is_active BOOLEAN DEFAULT 1
-                )
-            ''')
-            
-            # 创建管理员群聊表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS admin_groups (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    group_id TEXT UNIQUE,
-                    group_name TEXT,
-                    added_by TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    is_active BOOLEAN DEFAULT 1
-                )
-            ''')
-            
-            # 创建违规记录表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS violations (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id TEXT,
-                    group_id TEXT,
-                    violation_type TEXT CHECK(violation_type IN ('blacklist', 'banned_word', 'banned_image', 'recall')),
-                    content TEXT,
-                    matched_word TEXT,
-                    severity TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
-            
-            # 创建消息缓存表
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS message_cache (
-                    message_id TEXT PRIMARY KEY,
-                    user_id TEXT,
-                    group_id TEXT,
-                    content TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            ''')
-            
-            # 创建索引
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions(group_id)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_user_id ON blacklist(user_id)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_group_id ON blacklist(group_id)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_words_word ON banned_words(word)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_images_file ON banned_images(image_file)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_admin_groups_group_id ON admin_groups(group_id)')
-            cursor.execute('CREATE INDEX IF NOT EXISTS idx_violations_user_id ON violations(user_id)')
-            
-            conn.commit()
-            
-            # 初始化违禁图片数据库
-            self.initialize_banned_images()
-            
-            # 初始化管理员群聊数据库
-            self.initialize_admin_groups()
-            
-            
-            # 标记为已初始化
-            self._initialized = True
-    
-    def get_connection(self):
-        """获取数据库连接"""
-        return sqlite3.connect(self.db_path)
+        
+        conn = self.get_connection()
+        cursor = conn.cursor()
+        
+        # 创建用户表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                user_id TEXT PRIMARY KEY,
+                nickname TEXT,
+                card TEXT,
+                group_id TEXT,
+                group_name TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # 创建会话表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                user_id TEXT,
+                group_id TEXT,
+                session_type TEXT CHECK(session_type IN ('private', 'group')),
+                context TEXT,  -- 存储会话上下文的JSON
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT 1,
+                is_group_conversation BOOLEAN DEFAULT 0,  -- 是否为群聊统一会话
+                FOREIGN KEY (user_id) REFERENCES users (user_id)
+            )
+        ''')
+        
+        # 创建消息表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS messages (
+                message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                user_id TEXT,
+                role TEXT CHECK(role IN ('user', 'assistant', 'system')),
+                content TEXT,
+                message_type TEXT DEFAULT 'text',
+                image_urls TEXT,  -- 存储图片URL的JSON数组
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (session_id) REFERENCES sessions (session_id),
+                FOREIGN KEY (user_id) REFERENCES users (user_id)
+            )
+        ''')
+        
+        # 创建黑名单表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS blacklist (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT,
+                group_id TEXT,
+                reason TEXT,
+                added_by TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT 1
+            )
+        ''')
+        
+        # 创建违禁词表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS banned_words (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                word TEXT UNIQUE,
+                word_type TEXT CHECK(word_type IN ('exact', 'contains', 'regex')),
+                severity TEXT CHECK(severity IN ('warning', 'block', 'mute')),
+                added_by TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT 1
+            )
+        ''')
+        
+        # 创建违禁图片表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS banned_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                image_file TEXT UNIQUE,
+                image_hash TEXT,
+                violation_reason TEXT,
+                severity TEXT CHECK(severity IN ('warning', 'block', 'mute')),
+                added_by TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT 1
+            )
+        ''')
+        
+        # 创建管理员群聊表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS admin_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id TEXT UNIQUE,
+                group_name TEXT,
+                added_by TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT 1
+            )
+        ''')
+        
+        # 创建违规记录表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS violations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT,
+                group_id TEXT,
+                violation_type TEXT CHECK(violation_type IN ('blacklist', 'banned_word', 'banned_image', 'recall')),
+                content TEXT,
+                matched_word TEXT,
+                severity TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # 创建消息缓存表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS message_cache (
+                message_id TEXT PRIMARY KEY,
+                user_id TEXT,
+                group_id TEXT,
+                content TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # 创建索引
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions(group_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_user_id ON blacklist(user_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_blacklist_group_id ON blacklist(group_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_words_word ON banned_words(word)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_images_file ON banned_images(image_file)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_admin_groups_group_id ON admin_groups(group_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_violations_user_id ON violations(user_id)')
+        
+        conn.commit()
+        conn.close()
+        
+        # 初始化违禁图片数据库
+        self.initialize_banned_images()
+        
+        # 初始化管理员群聊数据库
+        self.initialize_admin_groups()
+        
+        # 标记为已初始化
+        self._initialized = True
     
     def initialize_banned_images(self):
         """初始化违禁图片数据库，添加默认的违禁图片"""
@@ -199,7 +207,7 @@ class DatabaseManager:
                         added_by=img['added_by']
                     )
             except Exception as e:
-                print(f"❌ 添加失败 {img['image_file']}: {e}")
+                logger.error(f"❌ 添加失败 {img['image_file']}: {e}", exc_info=True)
         
         # 返回数据库中的总数据行数
         total_count = len(self.get_all_banned_images())
@@ -245,7 +253,7 @@ class DatabaseManager:
                         added_by=group['added_by']
                     )
             except Exception as e:
-                print(f"❌ 添加管理员群聊失败 {group['group_id']}: {e}")
+                logger.error(f"❌ 添加管理员群聊失败 {group['group_id']}: {e}", exc_info=True)
         
         # 返回数据库中的总数据行数
         total_count = len(self.get_all_admin_groups())
@@ -329,8 +337,8 @@ class DatabaseManager:
             cursor.execute('''
                 INSERT OR REPLACE INTO users 
                 (user_id, nickname, card, group_id, group_name, updated_at)
-                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ''', (user_id, nickname, card, group_id, group_name))
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (user_id, nickname, card, group_id, group_name, get_current_timestamp()))
             conn.commit()
     
     def create_session(self, user_id: str, group_id: str = None, 
@@ -344,16 +352,17 @@ class DatabaseManager:
             
             # 将同一用户的其他会话设为非活跃
             cursor.execute('''
-                UPDATE sessions SET is_active = 0, updated_at = CURRENT_TIMESTAMP
+                UPDATE sessions SET is_active = 0, updated_at = ?
                 WHERE user_id = ? AND group_id = ?
-            ''', (user_id, group_id or ''))
+            ''', (get_current_timestamp(), user_id, group_id or ''))
             
             # 创建新会话
+            current_time = get_current_timestamp()
             cursor.execute('''
                 INSERT INTO sessions 
                 (session_id, user_id, group_id, session_type, context, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            ''', (session_id, user_id, group_id, session_type, '{}'))
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (session_id, user_id, group_id, session_type, '{}', current_time, current_time))
             conn.commit()
         
         return session_id
@@ -377,11 +386,12 @@ class DatabaseManager:
             # 创建新的群聊统一会话
             import uuid
             session_id = str(uuid.uuid4())
+            current_time = get_current_timestamp()
             cursor.execute('''
                 INSERT INTO sessions 
                 (session_id, user_id, group_id, session_type, context, is_group_conversation, created_at, updated_at)
-                VALUES (?, ?, ?, 'group', '{}', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            ''', (session_id, 'group', group_id))
+                VALUES (?, ?, ?, 'group', '{}', 1, ?, ?)
+            ''', (session_id, 'group', group_id, current_time, current_time))
             conn.commit()
             
             return session_id
@@ -414,18 +424,19 @@ class DatabaseManager:
         """添加消息到会话"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            current_time = get_current_timestamp()
             cursor.execute('''
                 INSERT INTO messages 
                 (session_id, user_id, role, content, message_type, image_urls, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
             ''', (session_id, user_id, role, content, message_type, 
-                  json.dumps(image_urls or [])))
+                  json.dumps(image_urls or []), current_time))
             
             # 更新会话的更新时间
             cursor.execute('''
-                UPDATE sessions SET updated_at = CURRENT_TIMESTAMP
+                UPDATE sessions SET updated_at = ?
                 WHERE session_id = ?
-            ''', (session_id,))
+            ''', (current_time, session_id))
             conn.commit()
     
     def get_session_messages(self, session_id: str, limit: int = 20) -> List[Dict]:
@@ -499,9 +510,9 @@ class DatabaseManager:
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('''
-                UPDATE sessions SET context = ?, updated_at = CURRENT_TIMESTAMP
+                UPDATE sessions SET context = ?, updated_at = ?
                 WHERE session_id = ?
-            ''', (json.dumps(context), session_id))
+            ''', (json.dumps(context), get_current_timestamp(), session_id))
             conn.commit()
     
     def clear_session(self, session_id: str):
@@ -510,9 +521,9 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute('DELETE FROM messages WHERE session_id = ?', (session_id,))
             cursor.execute('''
-                UPDATE sessions SET context = '{}', updated_at = CURRENT_TIMESTAMP
+                UPDATE sessions SET context = '{}', updated_at = ?
                 WHERE session_id = ?
-            ''', (session_id,))
+            ''', (get_current_timestamp(), session_id))
             conn.commit()
     
     def get_user_sessions(self, user_id: str, limit: int = 10) -> List[Dict]:
@@ -559,8 +570,8 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT INTO blacklist (user_id, group_id, reason, added_by, created_at)
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ''', (user_id, group_id, reason, added_by))
+                VALUES (?, ?, ?, ?, ?)
+            ''', (user_id, group_id, reason, added_by, get_current_timestamp()))
             conn.commit()
     
     def remove_from_blacklist(self, user_id: str, group_id: str = None):
@@ -614,8 +625,8 @@ class DatabaseManager:
             cursor.execute('''
                 INSERT OR REPLACE INTO banned_words 
                 (word, word_type, severity, added_by, created_at, is_active)
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, 1)
-            ''', (word, word_type, severity, added_by))
+                VALUES (?, ?, ?, ?, ?, 1)
+            ''', (word, word_type, severity, added_by, get_current_timestamp()))
             conn.commit()
     
     def remove_banned_word(self, word: str):
@@ -754,8 +765,8 @@ class DatabaseManager:
             cursor.execute('''
                 INSERT INTO violations 
                 (user_id, group_id, violation_type, content, matched_word, severity, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ''', (user_id, group_id, violation_type, content, matched_word, severity))
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (user_id, group_id, violation_type, content, matched_word, severity, get_current_timestamp()))
             conn.commit()
     
     def get_violations(self, user_id: str = None, group_id: str = None, limit: int = 50) -> List[Dict]:
@@ -865,8 +876,8 @@ class DatabaseManager:
             cursor.execute('''
                 INSERT OR REPLACE INTO message_cache 
                 (message_id, user_id, group_id, content, created_at)
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ''', (message_id, user_id, group_id, content))
+                VALUES (?, ?, ?, ?, ?)
+            ''', (message_id, user_id, group_id, content, get_current_timestamp()))
             conn.commit()
     
     def get_cached_message(self, message_id: str) -> Optional[Dict]:

@@ -3,10 +3,13 @@ import sys
 import os
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from typing import List, Dict, Optional
+from typing import List, Dict
 from data.database import DatabaseManager
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from logger_config import get_logger
+
+# 定义东八区
+CST = timezone(timedelta(hours=8))
 
 # 获取日志记录器
 logger = get_logger('session_manager')
@@ -195,7 +198,6 @@ class SessionManager:
             return False
         except Exception as e:
             logger.error(f"❌ 清除会话失败: {e}", exc_info=True)
-            print(f"❌ 清除会话失败: {e}")
             return False
     
     def clear_group_conversation(self, group_id: str):
@@ -222,7 +224,6 @@ class SessionManager:
                 return True
         except Exception as e:
             logger.error(f"❌ 清除群聊统一会话失败: {e}", exc_info=True)
-            print(f"❌ 清除群聊统一会话失败: {e}")
             return False
     
     def get_user_sessions(self, user_id: str, limit: int = 10) -> List[Dict]:
@@ -306,5 +307,5 @@ class SessionManager:
         return {
             'session_info': session_info,
             'messages': messages,
-            'export_time': datetime.now().isoformat()
+            'export_time': datetime.now(CST).isoformat()
         }

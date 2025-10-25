@@ -8,6 +8,21 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
+from logging import Formatter
+import time
+
+
+class CSTFormatter(Formatter):
+    """东八区时间格式化器"""
+    
+    def formatTime(self, record, datefmt=None):
+        # 获取东八区时间戳
+        ct = time.localtime(record.created + 8 * 3600)  # 加上8小时偏移
+        if datefmt:
+            s = time.strftime(datefmt, ct)
+        else:
+            s = time.strftime('%Y-%m-%d %H:%M:%S', ct)
+        return s
 
 
 def setup_logger(name: str = 'qqbot', log_dir: str = 'logs'):
@@ -33,8 +48,8 @@ def setup_logger(name: str = 'qqbot', log_dir: str = 'logs'):
     if logger.handlers:
         return logger
     
-    # 设置日志格式
-    formatter = logging.Formatter(
+    # 设置日志格式（使用东八区时间）
+    formatter = CSTFormatter(
         '[%(asctime)s] [%(levelname)s] [%(name)s] - %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )

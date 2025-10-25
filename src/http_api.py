@@ -39,11 +39,9 @@ def get_bot_card(group_id, user_id=3826354253, no_cache=True):
             return result.get('data', {}).get('card') or result.get('data', {}).get('nickname') or '智能体'
         else:
             logger.warning(f"获取机器人群名片失败: {result}")
-            print(f"获取机器人群名片失败: {result}")
             return '智能体'
     except Exception as e:
         logger.error(f"获取机器人群名片时出错: {e}", exc_info=True)
-        print(f"获取机器人群名片时出错: {e}")
         return '智能体'
 
 def get_group_list(no_cache=False):
@@ -63,11 +61,9 @@ def get_group_list(no_cache=False):
             return result.get('data', [])
         else:
             logger.warning(f"获取群列表失败: {result}")
-            print(f"获取群列表失败: {result}")
             return []
     except Exception as e:
         logger.error(f"获取群列表时出错: {e}", exc_info=True)
-        print(f"获取群列表时出错: {e}")
         return []
 
 def initialize_group_cards():
@@ -112,11 +108,9 @@ def get_group_member_info(group_id, user_id, no_cache=True):
             return result.get('data', {})
         else:
             logger.warning(f"获取群成员信息失败: {result}")
-            print(f"获取群成员信息失败: {result}")
             return None
     except Exception as e:
         logger.error(f"获取群成员信息时出错: {e}", exc_info=True)
-        print(f"获取群成员信息时出错: {e}")
         return None
 def set_group_ban(group_id, user_id, duration=60):
     url = f"{BASE_URL}/set_group_ban"

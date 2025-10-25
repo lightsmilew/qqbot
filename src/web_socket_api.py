@@ -13,7 +13,7 @@ import tools as tl
 from session_manager import SessionManager
 from content_filter import ContentFilter
 from trigger_config import TriggerConfig
-from data.database import DatabaseManager
+from data.database import DatabaseManager, get_current_timestamp
 from typing import List, Dict
 from logger_config import get_logger
 
@@ -50,7 +50,6 @@ class WebSocketAPI:
             self.bot_cards.update(group_cards)
         except Exception as e:
             logger.error(f"❌ 群名片初始化失败: {e}")
-            print(f"❌ 群名片初始化失败: {e}")
     
     def get_bot_card(self, group_id: str = None) -> str:
         """获取指定群的机器人群名片"""
@@ -67,15 +66,12 @@ class WebSocketAPI:
                 if card and card != self.default_bot_card:
                     self.bot_cards[group_id] = card
                     logger.info(f"更新群 {group_id} 的机器人群名片: {card}")
-                    print(f"更新群 {group_id} 的机器人群名片: {card}")
                 else:
                     # 如果获取失败，使用默认群名片
                     self.bot_cards[group_id] = self.default_bot_card
                     logger.info(f"群 {group_id} 使用默认群名片: {self.default_bot_card}")
-                    print(f"群 {group_id} 使用默认群名片: {self.default_bot_card}")
         except Exception as e:
             logger.error(f"更新群 {group_id} 的机器人群名片失败: {e}")
-            print(f"更新群 {group_id} 的机器人群名片失败: {e}")
             if group_id:
                 self.bot_cards[group_id] = self.default_bot_card
     
@@ -123,7 +119,6 @@ class WebSocketAPI:
                     logger.error(f"处理消息时出错: {e}", exc_info=True)
         except websockets.ConnectionClosed:
             logger.warning("WebSocket 连接已关闭")
-            print("WebSocket 连接已关闭")
         except asyncio.CancelledError:
             logger.info("监听循环被取消")
         except Exception as e:
@@ -154,7 +149,6 @@ class WebSocketAPI:
                     continue
         except websockets.ConnectionClosed:
             logger.warning("WebSocket 连接已关闭")
-            print("WebSocket 连接已关闭")
             # 取消监听任务
             if self._listen_task and not self._listen_task.done():
                 self._listen_task.cancel()
@@ -212,7 +206,6 @@ class WebSocketAPI:
             
         except Exception as e:
             logger.error(f"❌ 创建用户特定上下文失败: {e}", exc_info=True)
-            print(f"❌ 创建用户特定上下文失败: {e}")
             return session_messages  # 出错时返回原始消息
     
     async def close(self):
@@ -246,7 +239,7 @@ class WebSocketAPI:
         display_content = content
         if image_urls:
             display_content += " [图片]"
-        print(f"[私聊] {nickname}：{display_content}")
+        logger.info(f"[私聊] {nickname}：{display_content}")
         
         # 记录消息内容和ID
         message_id = data.get('message_id')
@@ -257,7 +250,7 @@ class WebSocketAPI:
         if not self._is_management_command(content):
             filter_result = self.content_filter.filter_content(user_id, content)
             if not filter_result['allowed']:
-                print(f"内容被过滤: {filter_result['reason']}")
+                logger.warning(f"内容被过滤: {filter_result['reason']}")
                 # 记录违规行为
                 self.content_filter.record_violation(
                     user_id, None, content, 'banned_word', 
@@ -283,7 +276,7 @@ class WebSocketAPI:
                     )
                     
                     if image_check['is_banned']:
-                        print(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
+                        logger.warning(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
                         
                         # 记录图片违规行为
                         self.content_filter.record_image_violation(
@@ -306,7 +299,7 @@ class WebSocketAPI:
         
         # 处理会话管理命令
         if content.startswith('/'):
-            await self.handle_session_command(user_id, content, nickname)
+            await self.handle_session_command(user_id, content, nickname, None, data)
             return
         
         # 添加用户消息到会话
@@ -354,7 +347,6 @@ class WebSocketAPI:
             
         except Exception as e:
             logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
-            print(f"处理私聊消息时出错: {e}")
             # 发送错误回复
             error_reply = {
                 "action": "send_private_msg",
@@ -395,7 +387,6 @@ class WebSocketAPI:
                     except Exception as e:
                         # 如果获取群成员信息失败，使用QQ号
                         logger.warning(f"获取群成员信息失败: {e}")
-                        print(f"获取群成员信息失败: {e}")
                         content += f"@{at_qq} "
         
         sender = data.get('sender', {})
@@ -406,7 +397,7 @@ class WebSocketAPI:
         display_content = content
         if image_urls:
             display_content += " [图片]"
-        print(f"[群聊][{group_name}({group_id})] {nickname}：{display_content}")
+        logger.info(f"[群聊][{group_name}({group_id})] {nickname}：{display_content}")
         
         # 缓存消息内容到数据库
         message_id = data.get('message_id')
@@ -427,7 +418,7 @@ class WebSocketAPI:
                 filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
                 if not filter_result['allowed']:
                     await self.delete_message(data.get('message_id'))
-                    print(f"内容被过滤: {filter_result['reason']}")
+                    logger.warning(f"内容被过滤: {filter_result['reason']}")
                     # 记录违规行为
                     self.content_filter.record_violation(
                         sender.get('user_id'), group_id, content, 'banned_word', 
@@ -444,47 +435,42 @@ class WebSocketAPI:
                     elif filter_result['severity'] == 'warning':
                         await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤,请注意喵~", group_id)
                     return
-        
-        # 检查是否是添加违禁图片的命令（发送图片+命令）
-        if content.startswith('/banned ban_image') and image_urls and str(sender.get('user_id')) == self.master_user_id:
-            await self.handle_ban_image_from_message_with_data(sender.get('user_id'), content, data, group_id)
-            return
-        
-        # 图片违禁检测（仅管理员群聊）
-        if is_admin_group and image_urls:
-            # 从消息数据中提取图片文件名
-            image_files = self.extract_image_files_from_message(data)
-            for image_file in image_files:
-                if image_file:
-                    # 检查是否为违禁图
-                    image_check = self.content_filter.check_banned_image(
-                        image_file, sender.get('user_id'), group_id
-                    )
-                    
-                    if image_check['is_banned']:
-                        print(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
-                        
-                        # 记录图片违规行为
-                        self.content_filter.record_image_violation(
-                            sender.get('user_id'), group_id, image_file,
-                            image_check['reason'], image_check['severity']
+            
+            # 图片违禁检测（仅管理员群聊）
+            if image_urls:
+                # 从消息数据中提取图片文件名
+                image_files = self.extract_image_files_from_message(data)
+                for image_file in image_files:
+                    if image_file:
+                        # 检查是否为违禁图
+                        image_check = self.content_filter.check_banned_image(
+                            image_file, sender.get('user_id'), group_id
                         )
                         
-                        # 撤回消息
-                        await self.delete_message(data.get('message_id'))
-                        
-                        # 根据严重程度发送相应回复
-                        if image_check['severity'] == 'block':
-                            await self.send_reply(sender.get('user_id'), 
-                                "检测到违禁图片，消息已撤回！请遵守群规喵~", group_id)
-                        elif image_check['severity'] == 'mute':
-                            await self.send_reply(sender.get('user_id'), 
-                                "图片内容不当，消息已撤回，请注意喵~", group_id)
-                        else:
-                            await self.send_reply(sender.get('user_id'), 
-                                "图片内容需要审核，消息已撤回喵~", group_id)
-                        
-                        return  # 撤回后直接返回，不继续处理
+                        if image_check['is_banned']:
+                            logger.warning(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
+                            
+                            # 记录图片违规行为
+                            self.content_filter.record_image_violation(
+                                sender.get('user_id'), group_id, image_file,
+                                image_check['reason'], image_check['severity']
+                            )
+                            
+                            # 撤回消息
+                            await self.delete_message(data.get('message_id'))
+                            
+                            # 根据严重程度发送相应回复
+                            if image_check['severity'] == 'block':
+                                await self.send_reply(sender.get('user_id'), 
+                                    "检测到违禁图片，消息已撤回！请遵守群规喵~", group_id)
+                            elif image_check['severity'] == 'mute':
+                                await self.send_reply(sender.get('user_id'), 
+                                    "图片内容不当，消息已撤回，请注意喵~", group_id)
+                            else:
+                                await self.send_reply(sender.get('user_id'), 
+                                    "图片内容需要审核，消息已撤回喵~", group_id)
+                            
+                            return  # 撤回后直接返回，不继续处理
         
         
         # 获取当前群的机器人群名片
@@ -495,8 +481,7 @@ class WebSocketAPI:
         
         # 处理会话管理命令（不@也能触发，但只对特定用户生效）
         if trigger_results['command_trigger']:
-            print(f"处理会话管理命令: {content}")
-            await self.handle_session_command(sender.get('user_id'), content, nickname, group_id)
+            await self.handle_session_command(sender.get('user_id'), content, nickname, group_id, data)
             return
         
         # 处理总结群聊消息
@@ -621,7 +606,6 @@ class WebSocketAPI:
                 
             except Exception as e:
                 logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
-                print(f"处理群聊消息时出错: {e}")
                 # 发送错误回复
                 error_reply = {
                     "action": "send_group_msg",
@@ -638,7 +622,7 @@ class WebSocketAPI:
                 }
                 await self.send(error_reply)
     
-    async def handle_session_command(self, user_id: str, command: str, nickname: str, group_id: str = None):
+    async def handle_session_command(self, user_id: str, command: str, nickname: str, group_id: str = None, data: dict = None):
         """处理会话管理命令"""    
         if(str(user_id) != '1529182157'):
             await self.send_reply(user_id, "无权操作，请使用主人账号操作", group_id)
@@ -668,7 +652,6 @@ class WebSocketAPI:
                             await self.send_reply(user_id, "没有找到活跃会话喵~", group_id)
                 except Exception as e:
                     logger.error(f"❌ 清除会话时出错: {e}", exc_info=True)
-                    print(f"❌ 清除会话时出错: {e}")
                     await self.send_reply(user_id, "清除会话失败，请稍后再试喵~", group_id)
                     
             elif cmd == '/sessions':
@@ -797,7 +780,7 @@ class WebSocketAPI:
                 
             # 违禁图片管理命令
             elif cmd == '/banned':
-                await self.handle_banned_image_command(user_id, parts, group_id)
+                await self.handle_banned_image_command(user_id, parts, group_id, data)
                 
             # 管理员群聊管理命令
             elif cmd == '/admin':
@@ -808,7 +791,6 @@ class WebSocketAPI:
                 
         except Exception as e:
             logger.error(f"处理会话命令时出错: {e}", exc_info=True)
-            print(f"处理会话命令时出错: {e}")
             await self.send_reply(user_id, "命令处理出错，请稍后再试喵~", group_id)
     
     def extract_image_files_from_message(self, data: dict) -> List[str]:
@@ -824,7 +806,6 @@ class WebSocketAPI:
                         image_files.append(image_file)
         except Exception as e:
             logger.error(f"提取图片文件名失败: {e}", exc_info=True)
-            print(f"提取图片文件名失败: {e}")
         return image_files
    
     
@@ -839,10 +820,8 @@ class WebSocketAPI:
             }
             await self.send(delete_payload)
             logger.info(f"已撤回消息 ID: {message_id}")
-            print(f"已撤回消息 ID: {message_id}")
         except Exception as e:
             logger.error(f"撤回消息失败: {e}", exc_info=True)
-            print(f"撤回消息失败: {e}")
     
     async def send_reply(self, user_id: str, message: str, group_id: str = None):
         """发送回复消息"""
@@ -883,7 +862,6 @@ class WebSocketAPI:
             await self.handle_friend_recall(data)
         else:
             logger.warning(f"未处理的通知类型: {notice_type}")
-            print(f"未处理的通知类型: {notice_type}")
     
     async def handle_group_recall(self, data):
         """处理群聊撤回消息"""
@@ -892,7 +870,7 @@ class WebSocketAPI:
         operator_id = data.get('operator_id')
         message_id = data.get('message_id')
         
-        print(f"[群聊撤回] 群组: {group_id}, 用户: {user_id}, 操作者: {operator_id}, 消息ID: {message_id}")
+        logger.info(f"[群聊撤回] 群组: {group_id}, 用户: {user_id}, 操作者: {operator_id}, 消息ID: {message_id}")
         
         # 从缓存中获取原始消息内容
         cached_message = self.get_message_by_id(str(message_id))
@@ -906,14 +884,14 @@ class WebSocketAPI:
             return
         
         # 只记录到数据库，不发送任何警告或提醒
-        print(f"已记录撤回行为: 用户 {user_id} 在群组 {group_id} 撤回了消息 {message_id}")
+        logger.info(f"已记录撤回行为: 用户 {user_id} 在群组 {group_id} 撤回了消息 {message_id}")
     
     async def handle_friend_recall(self, data):
         """处理私聊撤回消息"""
         user_id = data.get('user_id')
         message_id = data.get('message_id')
         
-        print(f"[私聊撤回] 用户: {user_id}, 消息ID: {message_id}")
+        logger.info(f"[私聊撤回] 用户: {user_id}, 消息ID: {message_id}")
         
         # 从缓存中获取原始消息内容
         cached_message = self.get_message_by_id(str(message_id))
@@ -923,7 +901,7 @@ class WebSocketAPI:
         self.record_recall_action(user_id, None, 'private', user_id, message_id, original_content)
         
         # 只记录到数据库，不发送任何提醒
-        print(f"已记录撤回行为: 用户 {user_id} 在私聊中撤回了消息 {message_id}")
+        logger.info(f"已记录撤回行为: 用户 {user_id} 在私聊中撤回了消息 {message_id}")
     
     def record_message(self, user_id: str, group_id: str, message_id: str, content: str):
         """记录消息内容和ID到数据库"""
@@ -933,12 +911,11 @@ class WebSocketAPI:
                 cursor.execute('''
                     INSERT OR REPLACE INTO message_cache 
                     (message_id, user_id, group_id, content, created_at)
-                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ''', (message_id, user_id, group_id, content))
+                    VALUES (?, ?, ?, ?, ?)
+                ''', (message_id, user_id, group_id, content, get_current_timestamp()))
                 conn.commit()
         except Exception as e:
             logger.error(f"记录消息失败: {e}", exc_info=True)
-            print(f"记录消息失败: {e}")
 
     def get_message_by_id(self, message_id: str) -> Optional[str]:
         """通过消息ID获取消息内容"""
@@ -952,7 +929,6 @@ class WebSocketAPI:
                 return row[0] if row else None
         except Exception as e:
             logger.error(f"获取消息内容失败: {e}", exc_info=True)
-            print(f"获取消息内容失败: {e}")
             return None
 
     def record_recall_action(self, user_id: str, group_id: str, recall_type: str, operator_id: str, message_id: str, original_content: str = None):
@@ -969,12 +945,11 @@ class WebSocketAPI:
                 cursor.execute('''
                     INSERT INTO violations 
                     (user_id, group_id, violation_type, content, matched_word, severity, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ''', (user_id, group_id, 'recall', content, message_id, 'info'))
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', (user_id, group_id, 'recall', content, message_id, 'info', get_current_timestamp()))
                 conn.commit()
         except Exception as e:
             logger.error(f"记录撤回行为失败: {e}", exc_info=True)
-            print(f"记录撤回行为失败: {e}")
     
     def get_recall_records(self, user_id: str = None, group_id: str = None, limit: int = 50) -> List[Dict]:
         """获取撤回记录"""
@@ -1027,7 +1002,6 @@ class WebSocketAPI:
                 return results
         except Exception as e:
             logger.error(f"获取撤回记录失败: {e}", exc_info=True)
-            print(f"获取撤回记录失败: {e}")
             return []
     
     
@@ -1486,7 +1460,7 @@ class WebSocketAPI:
             await self.send_reply(user_id, "未知操作，使用 mode/status/clear/card", group_id)
     
     
-    async def handle_banned_image_command(self, user_id: str, parts: List[str], group_id: str = None):
+    async def handle_banned_image_command(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
         """处理违禁图片管理命令"""
         if len(parts) < 2:
             await self.send_reply(user_id, "使用方法：/banned add/remove/list/info/ban_image", group_id)
@@ -1575,7 +1549,11 @@ class WebSocketAPI:
                 
         elif action == 'ban_image':
             # 处理发送图片+命令的快速添加方式
-            await self.handle_ban_image_from_message(user_id, parts, group_id)
+            if data is not None:
+                # 如果提供了消息数据，使用有数据版本的处理方法
+                await self.handle_ban_image_from_message_with_data(user_id, ' '.join(parts), data, group_id)
+            else:
+                await self.handle_ban_image_from_message(user_id, parts, group_id)
                 
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list/info/ban_image", group_id)
@@ -1587,7 +1565,6 @@ class WebSocketAPI:
                 
         except Exception as e:
             logger.error(f"处理 ban_image 命令时出错: {e}", exc_info=True)
-            print(f"处理 ban_image 命令时出错: {e}")
             await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
     
     async def handle_ban_image_from_message_with_data(self, user_id: str, content: str, data: dict, group_id: str = None):
@@ -1617,10 +1594,8 @@ class WebSocketAPI:
                     )
                     success_count += 1
                     logger.info(f"已添加违禁图片: {image_file}")
-                    print(f"已添加违禁图片: {image_file}")
                 except Exception as e:
                     logger.error(f"添加违禁图片失败 {image_file}: {e}", exc_info=True)
-                    print(f"添加违禁图片失败 {image_file}: {e}")
             
             if success_count > 0:
                 await self.send_reply(user_id, 
@@ -1632,7 +1607,6 @@ class WebSocketAPI:
                 
         except Exception as e:
             logger.error(f"处理 /banned ban_image 命令时出错: {e}", exc_info=True)
-            print(f"处理 /banned ban_image 命令时出错: {e}")
             await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
     
     async def handle_admin_group_command(self, user_id: str, parts: List[str], group_id: str = None):

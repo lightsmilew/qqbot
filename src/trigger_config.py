@@ -98,7 +98,7 @@ class TriggerConfig:
         should_trigger = (
             results['at_trigger'] or 
             results['keyword_trigger'] or 
-            results['command_trigger']
+            results['command_trigger'] 
         )
         
         results['should_trigger'] = should_trigger
