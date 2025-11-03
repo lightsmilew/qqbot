@@ -10,6 +10,11 @@ WEBSOCKET_URI = "ws://120.48.44.110:3001"
 # DeepSeek API 配置
 DEEPSEEK_API_KEY = "sk-926cb69d2ef9457fa581fd6eb8fe9444"
 
+# 豆包API 配置
+DOUBAO_API_KEY = "4c131648-3844-43f5-b621-472af19c75e3"
+DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"  # 豆包模型名称
+DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"  # 豆包API基础URL
+
 # 主人账号配置
 MASTER_USER_ID = "1529182157"  # 主人账号ID，可以修改为其他账号
 
@@ -25,7 +30,7 @@ DEFAULT_PERSONA = "猫娘"  # 默认人格
 DATABASE_PATH = "qqbot_sessions.db"
 
 # 会话配置
-MAX_CONTEXT_LENGTH = 20  # 最大上下文消息数量
+MAX_CONTEXT_LENGTH = 30  # 最大上下文消息数量
 
 # 触发词配置
 TRIGGER_WORDS = ["小喵","小御", "bot"]  # 关键词触发词

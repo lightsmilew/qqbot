@@ -6,7 +6,7 @@ import asyncio
 from typing import Optional
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-import deepseek_api as ds_api
+import model_api as model_api
 import http_api as http_api
 import tools as tl
 from session_manager import SessionManager
@@ -15,16 +15,16 @@ from trigger_config import TriggerConfig
 from data.database import DatabaseManager, get_current_timestamp
 from typing import List, Dict
 from logger_config import get_logger
-
+from config import MASTER_USER_ID
 # 获取日志记录器
 logger = get_logger('websocket')
 
 class WebSocketAPI:
-    def __init__(self, uri, deepseek_api=None, master_user_id="1529182157"):
+    def __init__(self, uri, deepseek_api_key=None, doubao_api_key=None, master_user_id=MASTER_USER_ID):
         self.uri = uri
         self.connection = None
         self.master_user_id = master_user_id  # 主人账号ID
-        self.ds_api = ds_api.DeepSeekAPI(api_key=deepseek_api)
+        self.model_api = model_api.MODELAPI(deepseek_api_key=deepseek_api_key, doubao_api_key=doubao_api_key)
         # 创建共享的数据库实例
         self.db = DatabaseManager()
         # 创建组件实例，传入共享的数据库实例
@@ -175,7 +175,7 @@ class WebSocketAPI:
         management_commands = [
             '/help', '/clear', '/sessions', '/stats', '/search', '/new',
             '/blacklist', '/word', '/violations', '/recalls', '/filter', 
-            '/persona', '/trigger', '/group', '/banned', '/admin'
+            '/persona', '/trigger', '/group', '/banned', '/admin', '/ban', '/unban', '/manager'
         ]
         
         return command in management_commands
@@ -312,24 +312,42 @@ class WebSocketAPI:
         # 获取对话上下文
         session_messages = self.session_manager.get_conversation_context(session_id)
         
-        # 调用DeepSeek API
+        # 调用模型API
         try:
-            # 检查是否是主人
-            if str(user_id) == self.master_user_id:
-                # 为主人添加特殊提示词
-                custom_prompt = "我是你的主人浅笑"
-                reply_content = self.ds_api.send_message_with_session(
-                    message=content,
-                    session_messages=session_messages,
-                    custom_prompt=custom_prompt,
-                    image_urls=image_urls
-                )
+            # 检查是否有图片，如果有图片则调用识图功能
+            if image_urls:
+                # 检查是否是主人
+                if str(user_id) == self.master_user_id:
+                    # 为主人添加特殊提示词
+                    custom_prompt = "我是你的主人浅笑"
+                    reply_content = self.model_api.analyze_images_with_session(
+                        image_urls=image_urls,
+                        session_messages=session_messages,
+                        text=content,
+                        custom_prompt=custom_prompt
+                    )
+                else:
+                    reply_content = self.model_api.analyze_images_with_session(
+                        image_urls=image_urls,
+                        session_messages=session_messages,
+                        text=content
+                    )
             else:
-                reply_content = self.ds_api.send_message_with_session(
-                    message=content,
-                    session_messages=session_messages,
-                    image_urls=image_urls
-                )
+                # 没有图片时使用普通文本API
+                # 检查是否是主人
+                if str(user_id) == self.master_user_id:
+                    # 为主人添加特殊提示词
+                    custom_prompt = "我是你的主人浅笑"
+                    reply_content = self.model_api.send_message_with_session(
+                        message=content,
+                        session_messages=session_messages,
+                        custom_prompt=custom_prompt
+                    )
+                else:
+                    reply_content = self.model_api.send_message_with_session(
+                        message=content,
+                        session_messages=session_messages
+                    )
             
             # 添加助手回复到会话
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
@@ -488,12 +506,12 @@ class WebSocketAPI:
             response = http_api.get_group_msg_history(group_id, count=30)
             # 处理历史消息
             history_message = tl.extract_group_messages_for_summary(response)
-            deepseek_response = self.ds_api.summarize_group_messages(history_message)
+            model_response = self.model_api.summarize_group_messages(history_message)
             send_group_message = {
                 "action": "send_group_msg",
                 "params": {
                     "group_id": group_id,
-                    "message": deepseek_response
+                    "message": model_response
                 }
             }
             await self.send(send_group_message)
@@ -542,31 +560,57 @@ class WebSocketAPI:
                 # 检查是否是主人
                 is_master = str(sender.get('user_id')) == self.master_user_id
                 
-                if is_master:
-                    # 为主人添加特殊提示词
-                    custom_prompt = "我是你的主人浅笑"
-                    reply_content = self.ds_api.send_message_with_session(
-                        message=content,
-                        session_messages=session_messages,
-                        custom_prompt=custom_prompt,
-                        image_urls=image_urls
-                    )
-                else:
-                    # 对于非主人用户，在群聊统一会话模式下需要特殊处理
-                    if self.enable_group_conversation:
-                        # 为当前用户创建临时的会话上下文，不包含主人的特殊提示词
-                        user_specific_messages = self._create_user_specific_context(session_messages, sender.get('user_id'))
-                        reply_content = self.ds_api.send_message_with_session(
-                            message=content,
-                            session_messages=user_specific_messages,
-                            image_urls=image_urls
+                # 检查是否有图片，如果有图片则调用识图功能
+                if image_urls:
+                    if is_master:
+                        # 为主人添加特殊提示词
+                        custom_prompt = "我是你的主人浅笑"
+                        reply_content = self.model_api.analyze_images_with_session(
+                            image_urls=image_urls,
+                            session_messages=session_messages,
+                            text=content,
+                            custom_prompt=custom_prompt
                         )
                     else:
-                        reply_content = self.ds_api.send_message_with_session(
+                        # 对于非主人用户，在群聊统一会话模式下需要特殊处理
+                        if self.enable_group_conversation:
+                            # 为当前用户创建临时的会话上下文，不包含主人的特殊提示词
+                            user_specific_messages = self._create_user_specific_context(session_messages, sender.get('user_id'))
+                            reply_content = self.model_api.analyze_images_with_session(
+                                image_urls=image_urls,
+                                session_messages=user_specific_messages,
+                                text=content
+                            )
+                        else:
+                            reply_content = self.model_api.analyze_images_with_session(
+                                image_urls=image_urls,
+                                session_messages=session_messages,
+                                text=content
+                            )
+                else:
+                    # 没有图片时使用普通文本API
+                    if is_master:
+                        # 为主人添加特殊提示词
+                        custom_prompt = "我是你的主人浅笑"
+                        reply_content = self.model_api.send_message_with_session(
                             message=content,
                             session_messages=session_messages,
-                            image_urls=image_urls
+                            custom_prompt=custom_prompt
                         )
+                    else:
+                        # 对于非主人用户，在群聊统一会话模式下需要特殊处理
+                        if self.enable_group_conversation:
+                            # 为当前用户创建临时的会话上下文，不包含主人的特殊提示词
+                            user_specific_messages = self._create_user_specific_context(session_messages, sender.get('user_id'))
+                            reply_content = self.model_api.send_message_with_session(
+                                message=content,
+                                session_messages=user_specific_messages
+                            )
+                        else:
+                            reply_content = self.model_api.send_message_with_session(
+                                message=content,
+                                session_messages=session_messages
+                            )
                 
                 # 添加助手回复到会话
                 if self.enable_group_conversation:
@@ -584,15 +628,16 @@ class WebSocketAPI:
                     }
                 })
                 
-                # 图片部分
-                for img_url in image_urls:
-                    reply_message.append({
-                        "type": "image",
-                        "data": {
-                            "file": img_url,
-                            "summary": "[图片]"
-                        }
-                    })
+                # 注意：如果使用了识图功能，不再原样返回图片，因为AI已经在回复中分析了图片
+                # 如果需要原样返回图片，可以取消下面的注释
+                # for img_url in image_urls:
+                #     reply_message.append({
+                #         "type": "image",
+                #         "data": {
+                #             "file": img_url,
+                #             "summary": "[图片]"
+                #         }
+                #     })
                 
                 reply = {
                     "action": "send_group_msg",
@@ -621,11 +666,38 @@ class WebSocketAPI:
                 }
                 await self.send(error_reply)
     
+    def check_permission(self, user_id: str, permission: str) -> bool:
+        """
+        检查用户权限
+        
+        Args:
+            user_id: 用户ID
+            permission: 权限类型
+                - 'master': 主人权限（所有权限）
+                - 'admin': 管理员权限（违禁词、禁言等）
+                - 'word': 违禁词管理
+                - 'ban': 禁言管理
+                - 'blacklist': 黑名单管理
+                - 'banned': 违禁图片管理
+        
+        Returns:
+            bool: 是否有权限
+        """
+        user_level = self.db.get_user_level(str(user_id))
+        
+        # 主人拥有所有权限
+        if user_level == 'master':
+            return True
+        
+        # 管理员权限检查
+        if permission in ['admin', 'word', 'ban', 'blacklist', 'banned']:
+            return user_level == 'admin'
+        
+        # 其他权限默认拒绝
+        return False
+    
     async def handle_session_command(self, user_id: str, command: str, nickname: str, group_id: str = None, data: dict = None):
-        """处理会话管理命令"""    
-        if(str(user_id) != '1529182157'):
-            await self.send_reply(user_id, "无权操作，请使用主人账号操作", group_id)
-            return
+        """处理会话管理命令"""
         try:
             parts = command.split()
             cmd = parts[0].lower()
@@ -693,10 +765,16 @@ class WebSocketAPI:
                 
             # 黑名单管理命令
             elif cmd == '/blacklist':
-                await self.handle_blacklist_command(user_id, parts, group_id)
+                if not self.check_permission(user_id, 'blacklist'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    return
+                await self.handle_blacklist_command(user_id, parts, group_id, data)
                 
             # 违禁词管理命令
             elif cmd == '/word':
+                if not self.check_permission(user_id, 'word'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    return
                 await self.handle_word_command(user_id, parts, group_id)
                 
             # 违规记录查询
@@ -764,26 +842,62 @@ class WebSocketAPI:
                 else:
                     await self.send_reply(user_id, "使用 /filter stats 查看统计信息", group_id)
             
-            # AI人格管理命令
+            # AI人格管理命令（仅主人）
             elif cmd == '/persona':
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    return
                 await self.handle_persona_command(user_id, parts, group_id)
                 
-            # 触发词管理命令
+            # 触发词管理命令（仅主人）
             elif cmd == '/trigger':
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    return
                 await self.handle_trigger_command(user_id, parts, group_id)
                 
-            # 群聊统一会话管理命令
+            # 群聊统一会话管理命令（仅主人）
             elif cmd == '/group':
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    return
                 await self.handle_group_command(user_id, parts, group_id)
                 
                 
-            # 违禁图片管理命令
+            # 违禁图片管理命令（管理员或主人）
             elif cmd == '/banned':
+                if not self.check_permission(user_id, 'banned'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    return
                 await self.handle_banned_image_command(user_id, parts, group_id, data)
                 
-            # 管理员群聊管理命令
+            # 管理员群聊管理命令（仅主人）
             elif cmd == '/admin':
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    return
                 await self.handle_admin_group_command(user_id, parts, group_id)
+            
+            # 禁言命令
+            elif cmd == '/ban':
+                if not self.check_permission(user_id, 'ban'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    return
+                await self.handle_ban_command(user_id, parts, group_id)
+            
+            # 解除禁言命令
+            elif cmd == '/unban':
+                if not self.check_permission(user_id, 'ban'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    return
+                await self.handle_unban_command(user_id, parts, group_id)
+            
+            # 管理员用户管理命令（仅主人）
+            elif cmd == '/manager':
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    return
+                await self.handle_manager_command(user_id, parts, group_id, data)
                 
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
@@ -1004,47 +1118,163 @@ class WebSocketAPI:
             return []
     
     
-    async def handle_blacklist_command(self, user_id: str, parts: List[str], group_id: str = None):
+    def _extract_at_users_from_message(self, data: dict) -> List[str]:
+        """从消息数据中提取被@的用户ID列表（不包括机器人自己）"""
+        at_users = []
+        if not data:
+            return at_users
+        
+        self_id = data.get('self_id')
+        message_segments = data.get('message', [])
+        
+        for seg in message_segments:
+            if seg.get('type') == 'at':
+                at_qq = seg.get('data', {}).get('qq', '')
+                if at_qq and str(at_qq) != str(self_id):
+                    at_users.append(str(at_qq))
+        
+        return at_users
+    
+    async def handle_blacklist_command(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
         """处理黑名单命令"""
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/blacklist add/remove/list <用户ID> [原因]", group_id)
+            await self.send_reply(user_id, "使用方法：/blacklist add/remove/list/check <用户ID或@用户> [原因]\n示例：/blacklist add 123456 发布广告\n示例：/blacklist add @用户 发布广告", group_id)
             return
         
         action = parts[1].lower()
         
         if action == 'add':
-            if len(parts) < 3:
-                await self.send_reply(user_id, "请提供用户ID", group_id)
+            target_user = None
+            reason = "管理员添加"
+            
+            # 尝试从@消息中提取用户ID
+            if data:
+                at_users = self._extract_at_users_from_message(data)
+                if at_users:
+                    target_user = at_users[0]  # 使用第一个@的用户
+                    # 如果有额外参数，作为原因
+                    if len(parts) > 2:
+                        reason = ' '.join(parts[2:])
+            
+            # 如果没有从@中获取到，从命令参数中获取
+            if not target_user:
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/blacklist add 123456 [原因]\n示例：/blacklist add @用户 [原因]", group_id)
+                    return
+                
+                target_user = parts[2]
+                reason = ' '.join(parts[3:]) if len(parts) > 3 else "管理员添加"
+            
+            # 检查用户是否已经在黑名单中
+            if self.content_filter.check_user_blacklist(target_user, group_id):
+                await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在黑名单中", group_id)
                 return
             
-            target_user = parts[2]
-            reason = ' '.join(parts[3:]) if len(parts) > 3 else "管理员添加"
-            
-            self.content_filter.add_to_blacklist(target_user, group_id, reason, user_id)
-            await self.send_reply(user_id, f"已将用户 {target_user} 添加到黑名单", group_id)
+            try:
+                self.content_filter.add_to_blacklist(target_user, group_id, reason, str(user_id))
+                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 添加到黑名单\n原因：{reason}", group_id)
+                logger.info(f"用户 {user_id} 将用户 {target_user} 添加到黑名单，原因：{reason}")
+            except Exception as e:
+                logger.error(f"添加黑名单失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 添加黑名单失败：{e}", group_id)
             
         elif action == 'remove':
-            if len(parts) < 3:
-                await self.send_reply(user_id, "请提供用户ID", group_id)
+            target_user = None
+            
+            # 尝试从@消息中提取用户ID
+            if data:
+                at_users = self._extract_at_users_from_message(data)
+                if at_users:
+                    target_user = at_users[0]  # 使用第一个@的用户
+            
+            # 如果没有从@中获取到，从命令参数中获取
+            if not target_user:
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/blacklist remove 123456\n示例：/blacklist remove @用户", group_id)
+                    return
+                
+                target_user = parts[2]
+            
+            # 检查用户是否在黑名单中
+            if not self.content_filter.check_user_blacklist(target_user, group_id):
+                await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在黑名单中", group_id)
                 return
             
-            target_user = parts[2]
-            self.content_filter.remove_from_blacklist(target_user, group_id)
-            await self.send_reply(user_id, f"已将用户 {target_user} 从黑名单移除", group_id)
+            try:
+                self.content_filter.remove_from_blacklist(target_user, group_id)
+                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 从黑名单移除", group_id)
+                logger.info(f"用户 {user_id} 将用户 {target_user} 从黑名单移除")
+            except Exception as e:
+                logger.error(f"移除黑名单失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 移除黑名单失败：{e}", group_id)
             
         elif action == 'list':
-            blacklist = self.content_filter.get_blacklist(group_id)
-            if blacklist:
-                blacklist_text = "🚫 黑名单用户：\n"
-                for i, user in enumerate(blacklist[:10], 1):
-                    blacklist_text += f"{i}. {user['user_id']} - {user['reason']}\n"
-            else:
-                blacklist_text = "黑名单为空喵~"
+            try:
+                blacklist = self.content_filter.get_blacklist(group_id)
+                if blacklist:
+                    blacklist_text = f"🚫 黑名单用户列表（共{len(blacklist)}人）：\n"
+                    for i, user in enumerate(blacklist[:15], 1):  # 最多显示15个
+                        blacklist_text += f"{i}. 用户ID: {user['user_id']}\n"
+                        blacklist_text += f"   原因: {user['reason']}\n"
+                        if user.get('added_by'):
+                            blacklist_text += f"   添加者: {user['added_by']}\n"
+                        if user.get('created_at'):
+                            blacklist_text += f"   时间: {user['created_at']}\n"
+                        blacklist_text += "\n"
+                    
+                    if len(blacklist) > 15:
+                        blacklist_text += f"... 还有 {len(blacklist) - 15} 个用户未显示"
+                else:
+                    blacklist_text = "📋 黑名单为空喵~"
+                
+                await self.send_reply(user_id, blacklist_text, group_id)
+            except Exception as e:
+                logger.error(f"获取黑名单列表失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 获取黑名单列表失败：{e}", group_id)
+        
+        elif action == 'check':
+            target_user = None
             
-            await self.send_reply(user_id, blacklist_text, group_id)
+            # 尝试从@消息中提取用户ID
+            if data:
+                at_users = self._extract_at_users_from_message(data)
+                if at_users:
+                    target_user = at_users[0]  # 使用第一个@的用户
+            
+            # 如果没有从@中获取到，从命令参数中获取
+            if not target_user:
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/blacklist check 123456\n示例：/blacklist check @用户", group_id)
+                    return
+                
+                target_user = parts[2]
+            
+            try:
+                is_blacklisted = self.content_filter.check_user_blacklist(target_user, group_id)
+                if is_blacklisted:
+                    # 获取用户的详细信息
+                    blacklist = self.content_filter.get_blacklist(group_id)
+                    user_info = next((u for u in blacklist if u['user_id'] == target_user), None)
+                    if user_info:
+                        check_text = f"🔍 用户 {target_user} 状态：\n"
+                        check_text += f"✅ 在黑名单中\n"
+                        check_text += f"原因: {user_info.get('reason', '未设置')}\n"
+                        if user_info.get('added_by'):
+                            check_text += f"添加者: {user_info['added_by']}\n"
+                        if user_info.get('created_at'):
+                            check_text += f"时间: {user_info['created_at']}"
+                    else:
+                        check_text = f"✅ 用户 {target_user} 在黑名单中"
+                else:
+                    check_text = f"✅ 用户 {target_user} 不在黑名单中"
+                
+                await self.send_reply(user_id, check_text, group_id)
+            except Exception as e:
+                logger.error(f"检查黑名单状态失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 检查失败：{e}", group_id)
             
         else:
-            await self.send_reply(user_id, "未知操作，使用 add/remove/list", group_id)
+            await self.send_reply(user_id, "未知操作，使用 add/remove/list/check\n示例：/blacklist add @用户 [原因]", group_id)
     
     async def handle_word_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理违禁词命令"""
@@ -1106,7 +1336,7 @@ class WebSocketAPI:
         action = parts[1].lower()
         
         if action == 'list':
-            personas = self.ds_api.get_available_personas()
+            personas = self.model_api.get_available_personas()
             persona_text = "🤖 可用AI人格：\n"
             for i, persona in enumerate(personas, 1):
                 persona_text += f"{i}. {persona}\n"
@@ -1119,13 +1349,13 @@ class WebSocketAPI:
                 return
             
             persona_name = parts[2]
-            if self.ds_api.switch_persona(persona_name):
+            if self.model_api.switch_persona(persona_name):
                 await self.send_reply(user_id, f"已切换到 {persona_name} 人格喵~", group_id)
             else:
                 await self.send_reply(user_id, f"人格 '{persona_name}' 不存在，使用 /persona list 查看可用人格", group_id)
                 
         elif action == 'current':
-            current_persona = self.ds_api.get_current_persona()
+            current_persona = self.model_api.get_current_persona()
             await self.send_reply(user_id, f"当前AI人格：{current_persona}", group_id)
             
             
@@ -1133,32 +1363,60 @@ class WebSocketAPI:
             await self.send_reply(user_id, "未知操作，使用 list/switch/current", group_id)
     
     async def handle_help_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理帮助命令"""
+        """处理帮助命令（所有用户包括管理员都可以使用）"""
+        user_level = self.db.get_user_level(str(user_id))
+        is_master = user_level == 'master'
+        is_admin = user_level in ['master', 'admin']
+        
         if len(parts) == 1:
-            # 显示主帮助菜单
+            # 显示主帮助菜单（根据权限显示不同内容）
             help_text = """🤖 QQ机器人帮助系统
 
 使用 /help <分类> 查看具体命令：
 
-📋 基础命令：
+📋 基础命令（所有用户可用）：
 /help session    - 会话管理命令
-/help filter     - 内容过滤命令  
+/help data       - 数据查询命令
+/help permission - 权限系统说明"""
+            
+            if is_admin:
+                help_text += """
+
+⚡ 管理员命令：
+/help filter     - 内容过滤命令（违禁词、黑名单）
+/help banned     - 违禁图片管理命令
+/help ban        - 禁言管理命令"""
+            
+            if is_master:
+                help_text += """
+
+👑 主人专属命令：
 /help persona    - AI人格命令
 /help trigger    - 触发词管理命令
 /help group      - 群聊统一会话命令
-/help banned     - 违禁图片管理命令
-/help admin       - 管理员群聊管理命令
-/help data       - 数据查询命令
-/help all        - 显示所有命令
+/help admin      - 管理员群聊管理命令
+/help manager    - 管理员用户管理命令
+/help all        - 显示所有命令"""
+            
+            help_text += """
 
 💡 示例：
 /help session    # 查看会话管理命令
-/help trigger     # 查看触发词管理命令"""
+/help filter     # 查看内容过滤命令（管理员）"""
             
             await self.send_reply(user_id, help_text, group_id)
             
         elif len(parts) == 2:
             category = parts[1].lower()
+            user_level = self.db.get_user_level(str(user_id))
+            is_master = user_level == 'master'
+            is_admin = user_level in ['master', 'admin']
+            
+            # 检查权限，普通用户只能查看部分帮助
+            if category in ['persona', 'trigger', 'group', 'admin', 'manager']:
+                if not is_master:
+                    await self.send_reply(user_id, f"❌ 权限不足，此命令需要主人权限\n使用 /help permission 查看权限说明", group_id)
+                    return
             
             if category == 'session':
                 help_text = """🐱 会话管理命令：
@@ -1175,15 +1433,21 @@ class WebSocketAPI:
                 help_text = """🛡️ 内容过滤命令：
 
 黑名单管理：
-/blacklist add <用户ID> [原因]    # 添加用户到黑名单
-/blacklist remove <用户ID>        # 从黑名单移除用户
-/blacklist list                   # 查看黑名单
+/blacklist add <用户ID或@用户> [原因]    # 添加用户到黑名单
+/blacklist remove <用户ID或@用户>        # 从黑名单移除用户
+/blacklist list                          # 查看黑名单列表
+/blacklist check <用户ID或@用户>         # 检查用户是否在黑名单
 
 违禁词管理：
 /word add <违禁词> [类型] [严重程度]  # 添加违禁词
 /word remove <违禁词>              # 移除违禁词
 /word list                        # 查看违禁词列表
 
+💡 使用说明：
+- 支持通过@用户来操作，更方便快捷
+- 示例：/blacklist add @用户 发布广告
+- 示例：/blacklist remove @用户
+- 示例：/blacklist check @用户
 💡 类型：exact/contains/regex
 💡 严重程度：warning/mute/block"""
                 
@@ -1235,7 +1499,7 @@ class WebSocketAPI:
 💡 每个群都有独立的群名片，机器人会根据不同群使用不同的群名片"""
                 
             elif category == 'banned':
-                help_text = """🚫 违禁图片管理命令：
+                help_text = """🚫 违禁图片管理命令（管理员或主人）：
 
 /banned add <文件名> [原因] [严重程度]     # 添加违禁图片
 /banned remove <文件名>                    # 移除违禁图片
@@ -1244,6 +1508,7 @@ class WebSocketAPI:
 /banned ban_image [原因] [严重程度]        # 将当前消息中的图片设为违禁
 
 💡 功能说明：
+- 管理员或主人可以使用此命令
 - 管理数据库中的违禁图片列表
 - 支持添加、移除、查看违禁图片
 - 发送图片+ /banned ban_image 快速添加违禁图片
@@ -1263,6 +1528,60 @@ class WebSocketAPI:
 - 管理员群聊：启用违禁词和违禁图检测
 - 普通群聊：不进行内容过滤
 - 权限分离：不同群聊有不同的管理策略"""
+            
+            elif category == 'manager':
+                help_text = """👥 管理员用户管理命令（仅主人）：
+
+/manager add <用户ID或@用户>      # 添加管理员用户
+/manager remove <用户ID或@用户>   # 移除管理员用户
+/manager list                    # 查看管理员列表
+/manager check <用户ID或@用户>    # 检查用户权限
+
+💡 功能说明：
+- 只有主人可以管理管理员用户
+- 主人：拥有所有权限
+- 管理员：违禁词、禁言、黑名单、违禁图片管理权限
+- 普通用户：无管理权限
+- 示例：/manager add @用户"""
+            
+            elif category == 'permission':
+                help_text = """🔐 权限系统说明：
+
+📊 权限分级：
+👑 主人 - 拥有所有权限
+  - 所有管理命令
+  - 管理员用户管理
+  - AI人格、触发词等高级功能
+
+⚡ 管理员 - 内容管理权限
+  - 违禁词管理 (/word)
+  - 禁言管理 (/ban, /unban)
+  - 黑名单管理 (/blacklist)
+  - 违禁图片管理 (/banned)
+  - 数据查询 (/violations, /recalls, /filter stats)
+
+👤 普通用户 - 无管理权限
+  - 只能使用会话管理命令
+  - /clear, /sessions, /stats, /search, /new
+
+💡 权限说明：
+- 主人账号由配置文件中的 MASTER_USER_ID 指定
+- 管理员由主人通过 /manager add 添加
+- 主人可以添加/移除管理员
+- 所有权限操作都有日志记录"""
+            
+            elif category == 'ban':
+                help_text = """🔇 禁言管理命令：
+
+/ban <用户ID> [时长(秒)]          # 禁言用户
+/unban <用户ID>                   # 解除用户禁言
+
+💡 使用说明：
+- 此命令仅在群聊中可用
+- 默认时长：300秒（5分钟）
+- 时长范围：1秒 ~ 2592000秒（30天）
+- 示例：/ban 123456 600（禁言10分钟）
+- 示例：/unban 123456（解除禁言）"""
                 
             elif category == 'all':
                 help_text = """📋 所有命令列表：
@@ -1271,7 +1590,7 @@ class WebSocketAPI:
 /clear, /sessions, /stats, /search <关键词>, /new
 
 🛡️ 内容过滤：
-/blacklist add/remove/list, /word add/remove/list, /violations, /recalls, /filter stats
+/blacklist add/remove/list/check, /word add/remove/list, /violations, /recalls, /filter stats
 
 🤖 AI人格：
 /persona list/switch/current
@@ -1287,6 +1606,12 @@ class WebSocketAPI:
 
 👑 管理员群聊管理：
 /admin add/remove/list/info/status
+
+🔇 禁言管理：
+/ban <用户ID> [时长], /unban <用户ID>
+
+👥 管理员用户管理：
+/manager add/remove/list/check
 
 💡 使用 /help <分类> 查看详细说明"""
                 
@@ -1609,11 +1934,7 @@ class WebSocketAPI:
             await self.send_reply(user_id, f"❌ 处理命令失败: {e}", group_id)
     
     async def handle_admin_group_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理管理员群聊管理命令"""
-        # 检查是否是主人账号
-        if str(user_id) != self.master_user_id:
-            await self.send_reply(user_id, "❌ 只有主人可以管理管理员群聊", group_id)
-            return
+        """处理管理员群聊管理命令（仅主人可用）"""
         
         if len(parts) < 2:
             await self.send_reply(user_id, "使用方法：/admin add/remove/list/info/status", group_id)
@@ -1715,3 +2036,189 @@ class WebSocketAPI:
                 
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list/info/status", group_id)
+    
+    async def handle_ban_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理禁言命令"""
+        if not group_id:
+            await self.send_reply(user_id, "❌ 此命令仅在群聊中可用", group_id)
+            return
+        
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/ban <用户ID> [时长(秒)]\n示例：/ban 123456 300（禁言5分钟）", group_id)
+            return
+        
+        target_user = parts[1]
+        duration = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 300  # 默认300秒（5分钟）
+        
+        # 限制时长范围：1秒到2592000秒（30天）
+        if duration < 1:
+            duration = 1
+        elif duration > 2592000:
+            duration = 2592000
+        
+        try:
+            result = http_api.set_group_ban(group_id, target_user, duration)
+            if result.get('status') == 'ok' or result.get('retcode') == 0:
+                minutes = duration // 60
+                seconds = duration % 60
+                time_str = f"{minutes}分{seconds}秒" if seconds > 0 else f"{minutes}分钟"
+                await self.send_reply(user_id, f"✅ 已禁言用户 {target_user}，时长：{time_str}", group_id)
+                logger.info(f"用户 {user_id} 在群 {group_id} 禁言了用户 {target_user}，时长：{duration}秒")
+            else:
+                await self.send_reply(user_id, f"❌ 禁言失败：{result.get('message', '未知错误')}", group_id)
+        except ValueError:
+            await self.send_reply(user_id, "❌ 时长必须是数字", group_id)
+        except Exception as e:
+            logger.error(f"禁言用户失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 禁言失败：{e}", group_id)
+    
+    async def handle_unban_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理解除禁言命令"""
+        if not group_id:
+            await self.send_reply(user_id, "❌ 此命令仅在群聊中可用", group_id)
+            return
+        
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/unban <用户ID>\n示例：/unban 123456", group_id)
+            return
+        
+        target_user = parts[1]
+        
+        try:
+            # 通过设置时长为0来解除禁言
+            result = http_api.set_group_ban(group_id, target_user, 0)
+            if result.get('status') == 'ok' or result.get('retcode') == 0:
+                await self.send_reply(user_id, f"✅ 已解除用户 {target_user} 的禁言", group_id)
+                logger.info(f"用户 {user_id} 在群 {group_id} 解除了用户 {target_user} 的禁言")
+            else:
+                await self.send_reply(user_id, f"❌ 解除禁言失败：{result.get('message', '未知错误')}", group_id)
+        except Exception as e:
+            logger.error(f"解除禁言失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 解除禁言失败：{e}", group_id)
+    
+    async def handle_manager_command(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
+        """处理管理员用户管理命令（仅主人可用）"""
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/manager add/remove/list/check <用户ID或@用户>", group_id)
+            return
+        
+        action = parts[1].lower()
+        
+        if action == 'add':
+            target_user = None
+            
+            # 尝试从@消息中提取用户ID
+            if data:
+                at_users = self._extract_at_users_from_message(data)
+                if at_users:
+                    target_user = at_users[0]
+            
+            # 如果没有从@中获取到，从命令参数中获取
+            if not target_user:
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/manager add 123456\n示例：/manager add @用户", group_id)
+                    return
+                target_user = parts[2]
+            
+            # 检查是否已经是管理员或主人
+            user_level = self.db.get_user_level(target_user)
+            if user_level:
+                level_name = "主人" if user_level == 'master' else "管理员"
+                await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已经是{level_name}了", group_id)
+                return
+            
+            try:
+                self.db.add_admin_user(target_user, 'admin', str(user_id))
+                await self.send_reply(user_id, f"✅ 已添加用户 {target_user} 为管理员", group_id)
+                logger.info(f"主人 {user_id} 添加用户 {target_user} 为管理员")
+            except Exception as e:
+                logger.error(f"添加管理员失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 添加管理员失败：{e}", group_id)
+        
+        elif action == 'remove':
+            target_user = None
+            
+            # 尝试从@消息中提取用户ID
+            if data:
+                at_users = self._extract_at_users_from_message(data)
+                if at_users:
+                    target_user = at_users[0]
+            
+            # 如果没有从@中获取到，从命令参数中获取
+            if not target_user:
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/manager remove 123456\n示例：/manager remove @用户", group_id)
+                    return
+                target_user = parts[2]
+            
+            # 检查是否是主人（主人不能被移除）
+            if self.db.is_master(target_user):
+                await self.send_reply(user_id, "❌ 无法移除主人权限", group_id)
+                return
+            
+            # 检查是否在管理员列表中
+            if not self.db.is_admin(target_user):
+                await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不是管理员", group_id)
+                return
+            
+            try:
+                self.db.remove_admin_user(target_user)
+                await self.send_reply(user_id, f"✅ 已移除用户 {target_user} 的管理员权限", group_id)
+                logger.info(f"主人 {user_id} 移除用户 {target_user} 的管理员权限")
+            except Exception as e:
+                logger.error(f"移除管理员失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 移除管理员失败：{e}", group_id)
+        
+        elif action == 'list':
+            try:
+                admin_users = self.db.get_all_admin_users()
+                if admin_users:
+                    list_text = f"👑 管理员列表（共{len(admin_users)}人）：\n\n"
+                    for i, admin in enumerate(admin_users, 1):
+                        level_name = "主人" if admin['user_level'] == 'master' else "管理员"
+                        list_text += f"{i}. {admin['user_id']} ({level_name})\n"
+                        if admin.get('added_by'):
+                            list_text += f"   添加者: {admin['added_by']}\n"
+                        if admin.get('created_at'):
+                            list_text += f"   时间: {admin['created_at']}\n"
+                        list_text += "\n"
+                else:
+                    list_text = "📋 暂无管理员"
+                
+                await self.send_reply(user_id, list_text, group_id)
+            except Exception as e:
+                logger.error(f"获取管理员列表失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 获取管理员列表失败：{e}", group_id)
+        
+        elif action == 'check':
+            target_user = None
+            
+            # 尝试从@消息中提取用户ID
+            if data:
+                at_users = self._extract_at_users_from_message(data)
+                if at_users:
+                    target_user = at_users[0]
+            
+            # 如果没有从@中获取到，从命令参数中获取
+            if not target_user:
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/manager check 123456\n示例：/manager check @用户", group_id)
+                    return
+                target_user = parts[2]
+            
+            try:
+                user_level = self.db.get_user_level(target_user)
+                if user_level == 'master':
+                    check_text = f"🔍 用户 {target_user} 权限：👑 主人（拥有所有权限）"
+                elif user_level == 'admin':
+                    check_text = f"🔍 用户 {target_user} 权限：⚡ 管理员（违禁词、禁言、黑名单管理权限）"
+                else:
+                    check_text = f"🔍 用户 {target_user} 权限：👤 普通用户（无管理权限）"
+                
+                await self.send_reply(user_id, check_text, group_id)
+            except Exception as e:
+                logger.error(f"检查权限失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 检查失败：{e}", group_id)
+        
+        else:
+            await self.send_reply(user_id, "未知操作，使用 add/remove/list/check\n示例：/manager add @用户", group_id)

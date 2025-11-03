@@ -152,6 +152,18 @@ class DatabaseManager:
             )
         ''')
         
+        # 创建权限管理表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS admin_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT UNIQUE,
+                user_level TEXT CHECK(user_level IN ('master', 'admin')),
+                added_by TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT 1
+            )
+        ''')
+        
         # 创建索引
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions(group_id)')
@@ -163,6 +175,7 @@ class DatabaseManager:
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_banned_images_file ON banned_images(image_file)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_admin_groups_group_id ON admin_groups(group_id)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_violations_user_id ON violations(user_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_admin_users_user_id ON admin_users(user_id)')
         
         conn.commit()
         conn.close()
@@ -170,8 +183,14 @@ class DatabaseManager:
         # 初始化违禁图片数据库
         self.initialize_banned_images()
         
+        # 初始化违禁词数据库
+        self.initialize_banned_words()
+        
         # 初始化管理员群聊数据库
         self.initialize_admin_groups()
+        
+        # 初始化权限管理数据库
+        self.initialize_admin_users()
         
         # 标记为已初始化
         self._initialized = True
@@ -211,6 +230,42 @@ class DatabaseManager:
         
         # 返回数据库中的总数据行数
         total_count = len(self.get_all_banned_images())
+        return total_count
+    
+    def initialize_banned_words(self):
+        """初始化违禁词数据库，添加默认的违禁词"""
+        
+        # 默认的违禁词
+        default_banned_words = [
+            {
+                'word': '党',
+                'word_type': 'contains',
+                'severity': 'block',
+                'added_by': 'system'
+            }
+        ]
+        
+        # 添加违禁词到数据库
+        for word_info in default_banned_words:
+            try:
+                # 检查是否已存在
+                existing_words = self.get_banned_words()
+                word_exists = any(w['word'] == word_info['word'] and w['word_type'] == word_info['word_type'] 
+                                 for w in existing_words)
+                
+                if not word_exists:
+                    self.add_banned_word(
+                        word=word_info['word'],
+                        word_type=word_info['word_type'],
+                        severity=word_info['severity'],
+                        added_by=word_info['added_by']
+                    )
+                    logger.info(f"✅ 已添加默认违禁词: {word_info['word']} ({word_info['word_type']}, {word_info['severity']})")
+            except Exception as e:
+                logger.error(f"❌ 添加默认违禁词失败 {word_info['word']}: {e}", exc_info=True)
+        
+        # 返回数据库中的总违禁词数量
+        total_count = len(self.get_banned_words())
         return total_count
     
     def initialize_admin_groups(self):
@@ -259,6 +314,30 @@ class DatabaseManager:
         total_count = len(self.get_all_admin_groups())
         return total_count
     
+    def initialize_admin_users(self):
+        """初始化权限管理数据库，添加主人账号"""
+        try:
+            from config import MASTER_USER_ID
+            master_id = MASTER_USER_ID
+        except ImportError:
+            master_id = "1529182157"
+        
+        # 检查主人是否已存在
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT id FROM admin_users 
+                WHERE user_id = ? AND user_level = 'master' AND is_active = 1
+            ''', (master_id,))
+            
+            if not cursor.fetchone():
+                # 添加主人账号
+                cursor.execute('''
+                    INSERT INTO admin_users (user_id, user_level, added_by, created_at, is_active)
+                    VALUES (?, ?, ?, ?, 1)
+                ''', (master_id, 'master', 'system', get_current_timestamp()))
+                conn.commit()
+                logger.info(f"✅ 已初始化主人账号: {master_id}")
     def add_admin_group(self, group_id: str, group_name: str = None, added_by: str = "system"):
         """添加管理员群聊"""
         with self.get_connection() as conn:
@@ -879,6 +958,84 @@ class DatabaseManager:
                 VALUES (?, ?, ?, ?, ?)
             ''', (message_id, user_id, group_id, content, get_current_timestamp()))
             conn.commit()
+    
+    # 权限管理方法
+    def get_user_level(self, user_id: str) -> Optional[str]:
+        """获取用户权限级别，返回 'master', 'admin', 或 None（普通用户）"""
+        try:
+            from config import MASTER_USER_ID
+            if str(user_id) == str(MASTER_USER_ID):
+                return 'master'
+        except ImportError:
+            if str(user_id) == "1529182157":
+                return 'master'
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT user_level FROM admin_users 
+                WHERE user_id = ? AND is_active = 1
+            ''', (str(user_id),))
+            result = cursor.fetchone()
+            return result[0] if result else None
+    
+    def is_master(self, user_id: str) -> bool:
+        """检查用户是否是主人"""
+        return self.get_user_level(user_id) == 'master'
+    
+    def is_admin(self, user_id: str) -> bool:
+        """检查用户是否是管理员（包括主人）"""
+        level = self.get_user_level(user_id)
+        return level in ['master', 'admin']
+    
+    def add_admin_user(self, user_id: str, user_level: str = 'admin', added_by: str = ""):
+        """添加管理员用户"""
+        if user_level not in ['master', 'admin']:
+            raise ValueError("user_level must be 'master' or 'admin'")
+        
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            # 如果已存在，更新；否则插入
+            cursor.execute('''
+                INSERT OR REPLACE INTO admin_users (user_id, user_level, added_by, created_at, is_active)
+                VALUES (?, ?, ?, ?, 1)
+            ''', (str(user_id), user_level, added_by, get_current_timestamp()))
+            conn.commit()
+    
+    def remove_admin_user(self, user_id: str):
+        """移除管理员用户（软删除）"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE admin_users SET is_active = 0 
+                WHERE user_id = ? AND user_level != 'master'
+            ''', (str(user_id),))
+            conn.commit()
+    
+    def get_all_admin_users(self) -> List[Dict]:
+        """获取所有管理员用户列表"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT user_id, user_level, added_by, created_at
+                FROM admin_users 
+                WHERE is_active = 1
+                ORDER BY 
+                    CASE user_level 
+                        WHEN 'master' THEN 1
+                        WHEN 'admin' THEN 2
+                    END,
+                    created_at DESC
+            ''')
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    'user_id': row[0],
+                    'user_level': row[1],
+                    'added_by': row[2],
+                    'created_at': row[3]
+                })
+            return results
     
     def get_cached_message(self, message_id: str) -> Optional[Dict]:
         """获取缓存的消息内容"""

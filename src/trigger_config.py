@@ -14,14 +14,7 @@ class TriggerConfig:
         # 默认触发词配置（名称触发）
         self.trigger_words = [
             "小喵","bot"
-        ]
-        
-        # 命令触发词（以/开头）
-        self.command_triggers = [
-            "/help", "/clear", "/sessions", "/stats", "/search", "/new",
-            "/blacklist", "/word", "/violations", "/recalls", "/filter", "/persona",
-            "/trigger", "/group", "/banned", "/admin", "/data"
-        ]
+        ]    
         
         # 是否启用@触发
         self.enable_at_trigger = True

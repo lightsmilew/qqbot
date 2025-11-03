@@ -3,7 +3,7 @@ from typing import List, Dict
 from logger_config import get_logger
 
 # 获取日志记录器
-logger = get_logger('deepseek_api')
+logger = get_logger('model_api')
 
 prompts = {
     "猫娘": """你是一只可爱的猫娘AI助手，名字叫小喵。你的专属主人是浅笑，你非常喜欢和主人聊天。
@@ -74,9 +74,10 @@ prompts = {
 - 如果不知道答案，说"这个案件还需要更多线索"
 - 回复要简洁，避免冗长的解释"""
 }
-class DeepSeekAPI:
-    def __init__(self, api_key: str):
-        self.client = OpenAI(api_key=api_key,base_url="https://api.deepseek.com")
+class MODELAPI:
+    def __init__(self, deepseek_api_key: str, doubao_api_key: str):
+        self.deepseek_client = OpenAI(api_key=deepseek_api_key,base_url="https://api.deepseek.com")
+        self.doubao_client = OpenAI(api_key=doubao_api_key,base_url="https://ark.cn-beijing.volces.com/api/v3")
         # 从配置文件读取默认人格
         try:
             from config import DEFAULT_PERSONA
@@ -129,7 +130,7 @@ class DeepSeekAPI:
             
             messages.append({"role": "user", "content": user_content})
             
-            response = self.client.chat.completions.create(
+            response = self.deepseek_client.chat.completions.create(
                 model="deepseek-chat",  # 使用文本模型
                 messages=messages
             )
@@ -216,7 +217,7 @@ class DeepSeekAPI:
 
 {group_messages}"""
             
-            response = self.client.chat.completions.create(
+            response = self.deepseek_client.chat.completions.create(
                 model="deepseek-chat",
                 messages=[
                     {"role": "system", "content": prompts.get(self.current_persona)},
@@ -261,4 +262,119 @@ class DeepSeekAPI:
             logger.error(f"获取当前人格失败: {e}", exc_info=True)
             return "猫娘"
     
+    def analyze_images(self, image_urls, text: str = "", context: List[Dict] = None,
+                      custom_prompt: str = None) -> str:
+        """
+        使用豆包API进行图片识别和分析（识图功能）
+        支持单张或多张图片，单张图片可直接传入字符串URL
+        
+        Args:
+            image_urls: 图片URL（字符串）或图片URL列表（可多张）
+            text: 用户提问文本
+            context: 历史对话上下文（可选）
+            custom_prompt: 自定义提示词（可选）
+        
+        Returns:
+            AI回复内容
+        """
+        try:
+            # 获取模型名称
+            try:
+                from config import DOUBAO_MODEL
+                model_name = DOUBAO_MODEL
+            except ImportError:
+                model_name = "doubao-seed-1-6-vision-250815"  # 默认模型
+            
+            # 统一处理图片URL：如果是字符串，转换为列表
+            if isinstance(image_urls, str):
+                image_urls = [image_urls]
+            elif not isinstance(image_urls, list):
+                raise ValueError("image_urls 必须是字符串或字符串列表")
+            
+            # 构建消息列表
+            messages = []
+            
+            # 使用当前人格的提示词
+            prompt = prompts.get(self.current_persona, prompts["猫娘"])
+            
+            # 如果有自定义提示词，添加到系统提示词中
+            if custom_prompt:
+                prompt = f"{prompt}\n\n{custom_prompt}"
+            
+            messages.append({"role": "system", "content": prompt})
+            
+            # 添加历史上下文（如果有）
+            if context:
+                messages.extend(context)
+            
+            # 构建多模态消息内容
+            content = []
+            
+            # 添加所有图片
+            for img_url in image_urls:
+                content.append({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": img_url
+                    }
+                })
+            
+            # 添加文本（如果有）
+            if text:
+                content.append({
+                    "type": "text",
+                    "text": text
+                })
+            elif not text and image_urls:
+                # 如果没有提供文本，使用默认提问
+                image_count = len(image_urls)
+                default_text = "请描述这张图片的内容" if image_count == 1 else f"请描述这{image_count}张图片的内容"
+                content.append({
+                    "type": "text",
+                    "text": default_text
+                })
+            
+            # 添加用户消息（包含图片和文本）
+            messages.append({
+                "role": "user",
+                "content": content
+            })
+            
+            # 调用豆包API
+            response = self.doubao_client.chat.completions.create(
+                model=model_name,
+                messages=messages
+            )
+            
+            return response.choices[0].message.content
+        except Exception as e:
+            logger.error(f"识图API调用失败: {e}", exc_info=True)
+            return "抱歉，图片识别功能暂时无法使用，请稍后再试喵~"
+    
+    def analyze_images_with_session(self, image_urls, session_messages: List[Dict],
+                                    text: str = "", max_context: int = 10,
+                                    custom_prompt: str = None) -> str:
+        """
+        使用会话历史进行图片识别和分析
+        支持单张或多张图片，单张图片可直接传入字符串URL
+        
+        Args:
+            image_urls: 图片URL（字符串）或图片URL列表（可多张）
+            session_messages: 会话消息历史
+            text: 用户提问文本
+            max_context: 最大上下文消息数量
+            custom_prompt: 自定义提示词
+        
+        Returns:
+            AI回复内容
+        """
+        try:
+            # 构建上下文
+            context = self.build_conversation_context(session_messages, max_context)
+            
+            # 调用带上下文的识图方法
+            return self.analyze_images(image_urls, text, context, custom_prompt)
+        except Exception as e:
+            logger.error(f"使用会话历史识图失败: {e}", exc_info=True)
+            return "抱歉，图片识别功能暂时无法使用，请稍后再试喵~"
     

@@ -50,7 +50,8 @@ if __name__ == "__main__":
        
     ws_api = ws_api.WebSocketAPI(
         uri=WEBSOCKET_URI, 
-        deepseek_api=DEEPSEEK_API_KEY,
+        deepseek_api_key=DEEPSEEK_API_KEY,
+        doubao_api_key=DOUBAO_API_KEY,
         master_user_id=MASTER_USER_ID
     )
     
