@@ -1,5 +1,5 @@
 from openai import OpenAI
-from typing import List, Dict
+from typing import List, Dict, Optional
 from logger_config import get_logger
 
 # 获取日志记录器
@@ -377,4 +377,62 @@ class MODELAPI:
         except Exception as e:
             logger.error(f"使用会话历史识图失败: {e}", exc_info=True)
             return "抱歉，图片识别功能暂时无法使用，请稍后再试喵~"
+
+    def generate_image(self, prompt: str, size: str = "1024x1024",
+                       response_format: str = "url", model: Optional[str] = None) -> str:
+        """
+        文生图（调用豆包方舟 images.generate）。
+
+        Args:
+            prompt: 文本提示词
+            size: 图片尺寸，形如 "1024x1024"
+            response_format: 返回格式，"url" 或 "b64_json"
+            model: 模型名称，默认读取配置 DOUBAO_T2I_MODEL 或使用内置默认
+
+        Returns:
+            当 response_format 为 "url" 时返回图片URL；为 "b64_json" 时返回base64字符串；失败返回错误提示。
+        """
+        try:
+            # 读取默认模型
+            if not model:
+                try:
+                    from config import DOUBAO_T2I_MODEL
+                    model = DOUBAO_T2I_MODEL
+                except ImportError:
+                    model = "doubao-seedream-3-0-t2i-250415"
+
+            resp = self.doubao_client.images.generate(
+                model=model,
+                prompt=prompt,
+                size=size,
+                response_format=response_format
+            )
+
+            # 兼容两种返回
+            if response_format == "url":
+                # 期望 resp.data[0].url
+                data_list = getattr(resp, 'data', None) or []
+                if data_list and getattr(data_list[0], 'url', None):
+                    return data_list[0].url
+                # 一些SDK可能返回字典
+                if isinstance(resp, dict):
+                    first = (resp.get('data') or [{}])[0]
+                    url = first.get('url')
+                    if url:
+                        return url
+                return "生成成功但未返回URL"
+            else:
+                # b64_json
+                data_list = getattr(resp, 'data', None) or []
+                if data_list and getattr(data_list[0], 'b64_json', None):
+                    return data_list[0].b64_json
+                if isinstance(resp, dict):
+                    first = (resp.get('data') or [{}])[0]
+                    b64 = first.get('b64_json')
+                    if b64:
+                        return b64
+                return "生成成功但未返回b64数据"
+        except Exception as e:
+            logger.error(f"文生图生成失败: {e}", exc_info=True)
+            return "抱歉，生成图片失败，请稍后再试喵~"
     

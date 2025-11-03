@@ -845,6 +845,90 @@ class WebSocketAPI:
             elif cmd == '/new':
                 new_session_id = self.session_manager.switch_session(user_id, group_id)
                 await self.send_reply(user_id, "已创建新会话喵~", group_id)
+            
+            elif cmd in ['/donate', '/打赏']:
+                # 固定回发指定图片文件ID，并附加感谢文本；无需用户附图
+                try:
+                    file_value = "13EA629276EB11A1F6795F5B6C045138.jpg"
+                    msg_payload = [
+                        {
+                            "type": "image",
+                            "data": {"file": file_value, "summary": "[图片]"}
+                        },
+                        {
+                            "type": "text",
+                            "data": {"text": "\n💝 感谢打赏喵~"}
+                        }
+                    ]
+                    if group_id:
+                        payload = {
+                            "action": "send_group_msg",
+                            "params": {"group_id": group_id, "message": msg_payload}
+                        }
+                    else:
+                        payload = {
+                            "action": "send_private_msg",
+                            "params": {"user_id": user_id, "message": msg_payload}
+                        }
+                    await self.send(payload)
+                except Exception as e:
+                    logger.error(f"处理打赏命令失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, "❌ 打赏信息处理失败，请稍后再试喵~", group_id)
+
+            elif cmd == '/draw':
+                if len(parts) < 2:
+                    await self.send_reply(user_id, "使用方法：/draw <提示词>", group_id)
+                    return
+                prompt = command[len('/draw'):].strip()
+                if not prompt:
+                    await self.send_reply(user_id, "请提供提示词，例如：/draw 可爱猫娘头像，二次元", group_id)
+                    return
+                try:
+                    image_result = self.model_api.generate_image(prompt)
+                    # 校验是否为可用URL，不合法则以文本返回错误
+                    if isinstance(image_result, str) and (
+                        image_result.startswith("http://") or image_result.startswith("https://")
+                    ):
+                        # 以图片消息发送（OneBot 段），不直接发送文本URL
+                        if group_id:
+                            draw_msg = {
+                                "action": "send_group_msg",
+                                "params": {
+                                    "group_id": group_id,
+                                    "message": [
+                                        {
+                                            "type": "image",
+                                            "data": {
+                                                "file": image_result,
+                                                "summary": "[图片]"
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        else:
+                            draw_msg = {
+                                "action": "send_private_msg",
+                                "params": {
+                                    "user_id": user_id,
+                                    "message": [
+                                        {
+                                            "type": "image",
+                                            "data": {
+                                                "file": image_result,
+                                                "summary": "[图片]"
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        await self.send(draw_msg)
+                    else:
+                        # 返回的不是合法URL，作为错误文本回复
+                        await self.send_reply(user_id, f"❌ 生成图片失败：{image_result}", group_id)
+                except Exception as e:
+                    logger.error(f"绘图命令失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, f"❌ 生成图片失败：{e}", group_id)
                 
             # 黑名单管理命令
             elif cmd == '/blacklist':
@@ -1389,9 +1473,10 @@ class WebSocketAPI:
 
 使用 /help <分类> 查看具体命令：
 
-📋 基础命令（所有用户可用）：
+/📋 基础命令（所有用户可用）：
 /help session    - 会话管理命令
-/help data       - 数据查询命令
+/help draw       - 绘图命令
+/help donate     - 打赏命令
 /help permission - 权限系统说明"""
             
             if is_admin:
@@ -1491,6 +1576,14 @@ class WebSocketAPI:
 
 💡 这些命令帮助您查看系统数据"""
                 
+            elif category == 'draw':
+                help_text = """🎨 绘图命令（所有用户可用）：
+
+/draw <提示词>              # 根据提示词生成图片，返回图片URL
+
+示例：
+/draw 猫娘头像，日系插画，高清，二次元，粉色调"""
+                
             elif category == 'trigger':
                 help_text = """⚡ 触发词管理命令：
 
@@ -1504,6 +1597,18 @@ class WebSocketAPI:
 💡 类型：keyword
 💡 选项：at/keyword/command
 💡 默认配置：@触发 + 命令触发"""
+                
+            elif category == 'donate':
+                help_text = """💝 打赏命令（所有用户可用）：
+
+/donate 或 /打赏            # 读取本条消息中的图片段，输出图片的 file 值，并致谢
+
+说明：
+- 请在同一条消息中附带一张图片（如转账/收据截图）
+- 机器人会从图片消息段中读取 data.file，并回复感谢
+
+示例：
+/打赏（并附图）"""
                 
             elif category == 'group':
                 help_text = """👥 群聊统一会话命令：
@@ -1636,6 +1741,12 @@ class WebSocketAPI:
 👥 管理员用户管理：
 /manager add/remove/list/check
 
+🎨 绘图：
+/draw <提示词>
+
+💝 打赏：
+/donate /打赏（附图）
+
 💡 使用 /help <分类> 查看详细说明"""
                 elif is_admin:
                     help_text = """📋 管理员可用命令列表：
@@ -1655,6 +1766,12 @@ class WebSocketAPI:
 🔇 禁言管理（管理员权限）：
 /ban <用户ID> [时长], /unban <用户ID>
 
+🎨 绘图：
+/draw <提示词>
+
+💝 打赏：
+/donate /打赏（附图）
+
 💡 使用 /help <分类> 查看详细说明"""
                 else:
                     help_text = """📋 所有用户可用命令列表：
@@ -1662,8 +1779,11 @@ class WebSocketAPI:
 🐱 会话管理：
 /clear, /sessions, /stats, /search <关键词>, /new
 
-📊 数据查询：
-/filter stats
+🎨 绘图：
+/draw <提示词>
+
+💝 打赏：
+/donate /打赏（附图）
 
 💡 使用 /help <分类> 查看详细说明"""
                 
