@@ -124,3 +124,20 @@ def set_group_ban(group_id, user_id, duration=60):
     }
     response = requests.request("POST", url, headers=headers, data=payload)
     return response.json()
+
+def group_poke(group_id, user_id):
+    """发送群戳一戳"""
+    url = f"{BASE_URL}/group_poke"
+    payload = json.dumps({
+        "group_id": group_id,
+        "user_id": user_id
+    })
+    headers = {
+        'Content-Type': 'application/json'
+    }
+    try:
+        response = requests.request("POST", url, headers=headers, data=payload)
+        return response.json()
+    except Exception as e:
+        logger.error(f"发送戳一戳失败: {e}", exc_info=True)
+        return {"status": "error", "message": str(e)}

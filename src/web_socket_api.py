@@ -219,6 +219,8 @@ class WebSocketAPI:
         nickname = sender.get('nickname') or str(sender.get('user_id', ''))
         content = ''
         image_urls = []
+        replied_message_id = None
+        replied_message_content = None
         
         # 提取消息内容和图片
         self_id = data.get('self_id')
@@ -233,6 +235,18 @@ class WebSocketAPI:
                 if at_qq and str(at_qq) != str(self_id):
                     # 私聊中直接使用QQ号，因为没有群名片
                     content += f"@{at_qq} "
+            elif seg.get('type') == 'reply':
+                # 处理回复消息
+                replied_message_id = seg.get('data', {}).get('id')
+                if replied_message_id:
+                    # 查找被回复的消息内容
+                    replied_message_content = self.get_message_by_id(str(replied_message_id))
+                    if replied_message_content:
+                        logger.info(f"[私聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
+        
+        # 如果存在被回复的消息，将其内容附加到当前消息前
+        if replied_message_content:
+            content = f"[回复消息: {replied_message_content}] {content}".strip()
         
         # 构建显示内容，如果有图片则添加占位符
         display_content = content
@@ -379,6 +393,8 @@ class WebSocketAPI:
         content = ''
         image_urls = []
         message_segments = data.get('message', [])
+        replied_message_id = None
+        replied_message_content = None
         
         # 提取消息内容和图片
         for seg in message_segments:
@@ -386,6 +402,14 @@ class WebSocketAPI:
                 content += seg.get('data', {}).get('text', '')
             elif seg.get('type') == 'image':
                 image_urls.append(seg.get('data', {}).get('url', ''))
+            elif seg.get('type') == 'reply':
+                # 处理回复消息
+                replied_message_id = seg.get('data', {}).get('id')
+                if replied_message_id:
+                    # 查找被回复的消息内容
+                    replied_message_content = self.get_message_by_id(str(replied_message_id))
+                    if replied_message_content:
+                        logger.info(f"[群聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
             elif seg.get('type') == 'at':
                 # 处理@消息
                 at_qq = seg.get('data', {}).get('qq', '')
@@ -406,6 +430,10 @@ class WebSocketAPI:
                         logger.warning(f"获取群成员信息失败: {e}")
                         content += f"@{at_qq} "
         
+        # 如果存在被回复的消息，将其内容附加到当前消息前
+        if replied_message_content:
+            content = f"[回复消息: {replied_message_content}] {content}".strip()
+        
         sender = data.get('sender', {})
         nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
         group_id = data.get('group_id')
@@ -414,6 +442,8 @@ class WebSocketAPI:
         display_content = content
         if image_urls:
             display_content += " [图片]"
+        if replied_message_id:
+            display_content = f"[回复:{replied_message_id}] {display_content}"
         logger.info(f"[群聊][{group_name}({group_id})] {nickname}：{display_content}")
         
         # 缓存消息内容到数据库
@@ -966,13 +996,18 @@ class WebSocketAPI:
         await self.send(reply)
     
     async def handle_notice_message(self, data):
-        """处理通知消息（如撤回消息）"""
+        """处理通知消息（如撤回消息、戳一戳等）"""
         notice_type = data.get('notice_type')
         
         if notice_type == 'group_recall':
             await self.handle_group_recall(data)
         elif notice_type == 'friend_recall':
             await self.handle_friend_recall(data)
+        elif notice_type == 'notify':
+            # 处理戳一戳等通知
+            sub_type = data.get('sub_type')
+            if sub_type == 'poke':
+                await self.handle_poke(data)
         else:
             logger.warning(f"未处理的通知类型: {notice_type}")
     
@@ -1015,6 +1050,32 @@ class WebSocketAPI:
         
         # 只记录到数据库，不发送任何提醒
         logger.info(f"已记录撤回行为: 用户 {user_id} 在私聊中撤回了消息 {message_id}")
+    
+    async def handle_poke(self, data):
+        """处理戳一戳通知"""
+        try:
+            sub_type = data.get('sub_type')
+            target_id = data.get('target_id')  # 被戳的目标ID
+            user_id = data.get('user_id')      # 戳人的用户ID
+            group_id = data.get('group_id')    # 群ID（如果是群聊戳一戳）
+            self_id = data.get('self_id')      # 机器人自己的ID
+            
+            logger.info(f"[戳一戳] 用户: {user_id}, 目标: {target_id}, 群: {group_id}")
+            
+            # 检查是否是戳机器人（target_id 是机器人自己）
+            if target_id and str(target_id) == str(self_id):
+                # 如果是群聊戳一戳，需要 group_id
+                if group_id:
+                    # 戳回去
+                    result = http_api.group_poke(group_id, user_id)
+                    if result.get('status') == 'ok' or result.get('retcode') == 0:
+                        logger.info(f"✅ 已戳回用户 {user_id} 在群 {group_id}")
+                    else:
+                        logger.warning(f"戳一戳失败: {result}")
+                else:
+                    logger.debug("私聊戳一戳暂不支持自动回复")
+        except Exception as e:
+            logger.error(f"处理戳一戳时出错: {e}", exc_info=True)
     
     def record_message(self, user_id: str, group_id: str, message_id: str, content: str):
         """记录消息内容和ID到数据库"""
