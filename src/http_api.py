@@ -1,13 +1,29 @@
 import requests
 import json
 from logger_config import get_logger
-
+from config import MAX_CONTEXT_LENGTH
 # 获取日志记录器
 logger = get_logger('http_api')
 
 BASE_URL = "http://120.48.44.110:3000"
 
-def get_group_msg_history(group_id, message_seq=0, count=20, reverseOrder=False):
+def get_msg(message_id):
+    """通过消息ID获取完整原始消息（可能包含非文本片段）"""
+    url = f"{BASE_URL}/get_msg"
+    payload = json.dumps({
+       "message_id": message_id
+    })
+    headers = {
+       'Content-Type': 'application/json'
+    }
+    try:
+        response = requests.request("POST", url, headers=headers, data=payload)
+        return response.json()
+    except Exception as e:
+        logger.error(f"获取原始消息失败: {e}", exc_info=True)
+        return {"status": "error", "message": str(e)}
+
+def get_group_msg_history(group_id, message_seq=0, count=MAX_CONTEXT_LENGTH, reverseOrder=False):
     url = f"{BASE_URL}/get_group_msg_history"
     payload = json.dumps({
        "group_id": group_id,

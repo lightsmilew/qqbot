@@ -16,6 +16,7 @@ from data.database import DatabaseManager, get_current_timestamp
 from typing import List, Dict
 from logger_config import get_logger
 from config import MASTER_USER_ID
+from config import MAX_CONTEXT_LENGTH
 # 获取日志记录器
 logger = get_logger('websocket')
 
@@ -207,6 +208,53 @@ class WebSocketAPI:
             logger.error(f"❌ 创建用户特定上下文失败: {e}", exc_info=True)
             return session_messages  # 出错时返回原始消息
     
+    def _parse_message_segments(self, message_value):
+        """将 OneBot 消息（字符串或段数组）格式化为可读文本，并提取图片URL列表。"""
+        try:
+            text_parts = []
+            image_urls = []
+            if isinstance(message_value, list):
+                for seg in message_value:
+                    seg_type = seg.get('type')
+                    seg_data = seg.get('data', {})
+                    if seg_type == 'text':
+                        text_parts.append(seg_data.get('text', ''))
+                    elif seg_type == 'image':
+                        url = seg_data.get('url') or seg_data.get('file') or ''
+                        if url:
+                            image_urls.append(url)
+                        text_parts.append('[图片]')
+                    elif seg_type == 'face':
+                        text_parts.append('[表情]')
+                    elif seg_type == 'reply':
+                        # 避免嵌套解析，这里仅标注
+                        text_parts.append(f"[回复:{seg_data.get('id')}]")
+                    elif seg_type == 'at':
+                        qq = seg_data.get('qq', '')
+                        text_parts.append(f"@{qq}")
+                    else:
+                        text_parts.append(f"[{seg_type}]")
+                return ''.join(text_parts).strip(), image_urls
+            elif isinstance(message_value, str):
+                return message_value.strip(), []
+            else:
+                return '', []
+        except Exception:
+            return '', []
+
+    def _get_original_message_content(self, message_id: str):
+        """调用 HTTP 接口获取原始消息并格式化返回 (text, image_urls)。"""
+        try:
+            result = http_api.get_msg(int(message_id))
+            if isinstance(result, dict) and result.get('status') == 'ok':
+                data = result.get('data', {})
+                message_value = data.get('message')
+                text, imgs = self._parse_message_segments(message_value)
+                return text, imgs
+            return None, []
+        except Exception:
+            return None, []
+
     async def close(self):
         if self.connection is not None:
             await self.connection.close()
@@ -236,11 +284,14 @@ class WebSocketAPI:
                     # 私聊中直接使用QQ号，因为没有群名片
                     content += f"@{at_qq} "
             elif seg.get('type') == 'reply':
-                # 处理回复消息
+                # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
                 if replied_message_id:
-                    # 查找被回复的消息内容
-                    replied_message_content = self.get_message_by_id(str(replied_message_id))
+                    rep_text, rep_imgs = self._get_original_message_content(str(replied_message_id))
+                    replied_message_content = rep_text
+                    # 将回复中的图片也纳入当前上下文图片列表（可选）
+                    if rep_imgs:
+                        image_urls.extend([u for u in rep_imgs if u])
                     if replied_message_content:
                         logger.info(f"[私聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
         
@@ -257,7 +308,7 @@ class WebSocketAPI:
         # 记录消息内容和ID
         message_id = data.get('message_id')
         if message_id and content:
-            self.record_message(user_id, None, str(message_id), content)
+            self.db.cache_message(str(message_id), user_id, None, content)
         
         # 内容过滤检查（跳过命令）
         if not self._is_management_command(content):
@@ -403,11 +454,13 @@ class WebSocketAPI:
             elif seg.get('type') == 'image':
                 image_urls.append(seg.get('data', {}).get('url', ''))
             elif seg.get('type') == 'reply':
-                # 处理回复消息
+                # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
                 if replied_message_id:
-                    # 查找被回复的消息内容
-                    replied_message_content = self.get_message_by_id(str(replied_message_id))
+                    rep_text, rep_imgs = self._get_original_message_content(str(replied_message_id))
+                    replied_message_content = rep_text
+                    if rep_imgs:
+                        image_urls.extend([u for u in rep_imgs if u])
                     if replied_message_content:
                         logger.info(f"[群聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
             elif seg.get('type') == 'at':
@@ -449,10 +502,10 @@ class WebSocketAPI:
         # 缓存消息内容到数据库
         message_id = data.get('message_id')
         if message_id:
-            self.record_message(
-                str(sender.get('user_id')), 
-                str(group_id), 
-                str(message_id), 
+            self.db.cache_message(
+                str(message_id),
+                str(sender.get('user_id')),
+                str(group_id),
                 content
             )
         
@@ -533,7 +586,7 @@ class WebSocketAPI:
         
         # 处理总结群聊消息
         if trigger_results['at_trigger'] and "总结" in content:
-            response = http_api.get_group_msg_history(group_id, count=30)
+            response = http_api.get_group_msg_history(group_id, count=MAX_CONTEXT_LENGTH)
             # 处理历史消息
             history_message = tl.extract_group_messages_for_summary(response)
             model_response = self.model_api.summarize_group_messages(history_message)
@@ -825,7 +878,7 @@ class WebSocketAPI:
             elif cmd == '/recalls':
                 target_user = parts[1] if len(parts) > 1 else None
                 target_group = parts[2] if len(parts) > 2 else group_id
-                recalls = self.get_recall_records(target_user, target_group, 20)
+                recalls = self.db.get_recall_records(target_user, target_group, 20)
                 
                 if recalls:
                     recall_text = f"📋 撤回记录（群组: {target_group or '私聊'}）：\n"
@@ -1021,11 +1074,11 @@ class WebSocketAPI:
         logger.info(f"[群聊撤回] 群组: {group_id}, 用户: {user_id}, 操作者: {operator_id}, 消息ID: {message_id}")
         
         # 从缓存中获取原始消息内容
-        cached_message = self.get_message_by_id(str(message_id))
+        cached_message = self.db.get_message_content_by_id(str(message_id))
         original_content = cached_message if cached_message else None
         
         # 记录撤回行为到数据库
-        self.record_recall_action(user_id, group_id, 'group', operator_id, message_id, original_content)
+        self.db.record_recall_action(user_id, group_id, 'group', operator_id, message_id, original_content)
         
         # 如果是自己撤回的消息，不处理
         if str(user_id) == '1529182157':
@@ -1042,11 +1095,11 @@ class WebSocketAPI:
         logger.info(f"[私聊撤回] 用户: {user_id}, 消息ID: {message_id}")
         
         # 从缓存中获取原始消息内容
-        cached_message = self.get_message_by_id(str(message_id))
+        cached_message = self.db.get_message_content_by_id(str(message_id))
         original_content = cached_message if cached_message else None
         
         # 记录撤回行为到数据库
-        self.record_recall_action(user_id, None, 'private', user_id, message_id, original_content)
+        self.db.record_recall_action(user_id, None, 'private', user_id, message_id, original_content)
         
         # 只记录到数据库，不发送任何提醒
         logger.info(f"已记录撤回行为: 用户 {user_id} 在私聊中撤回了消息 {message_id}")
@@ -1077,106 +1130,7 @@ class WebSocketAPI:
         except Exception as e:
             logger.error(f"处理戳一戳时出错: {e}", exc_info=True)
     
-    def record_message(self, user_id: str, group_id: str, message_id: str, content: str):
-        """记录消息内容和ID到数据库"""
-        try:
-            with self.content_filter.db.get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute('''
-                    INSERT OR REPLACE INTO message_cache 
-                    (message_id, user_id, group_id, content, created_at)
-                    VALUES (?, ?, ?, ?, ?)
-                ''', (message_id, user_id, group_id, content, get_current_timestamp()))
-                conn.commit()
-        except Exception as e:
-            logger.error(f"记录消息失败: {e}", exc_info=True)
-
-    def get_message_by_id(self, message_id: str) -> Optional[str]:
-        """通过消息ID获取消息内容"""
-        try:
-            with self.content_filter.db.get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute('''
-                    SELECT content FROM message_cache WHERE message_id = ?
-                ''', (message_id,))
-                row = cursor.fetchone()
-                return row[0] if row else None
-        except Exception as e:
-            logger.error(f"获取消息内容失败: {e}", exc_info=True)
-            return None
-
-    def record_recall_action(self, user_id: str, group_id: str, recall_type: str, operator_id: str, message_id: str, original_content: str = None):
-        """记录撤回行为到数据库"""
-        try:
-            # 如果没有提供原始内容，尝试从缓存中获取
-            if not original_content:
-                original_content = self.get_message_by_id(message_id)
-            
-            with self.content_filter.db.get_connection() as conn:
-                cursor = conn.cursor()
-                # 如果有原始内容，存储原始内容；否则只存储消息ID
-                content = original_content if original_content else f'撤回消息 ID:{message_id}'
-                cursor.execute('''
-                    INSERT INTO violations 
-                    (user_id, group_id, violation_type, content, matched_word, severity, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (user_id, group_id, 'recall', content, message_id, 'info', get_current_timestamp()))
-                conn.commit()
-        except Exception as e:
-            logger.error(f"记录撤回行为失败: {e}", exc_info=True)
     
-    def get_recall_records(self, user_id: str = None, group_id: str = None, limit: int = 50) -> List[Dict]:
-        """获取撤回记录"""
-        try:
-            with self.content_filter.db.get_connection() as conn:
-                cursor = conn.cursor()
-                
-                if user_id and group_id:
-                    cursor.execute('''
-                        SELECT user_id, group_id, content, matched_word, created_at
-                        FROM violations 
-                        WHERE user_id = ? AND group_id = ? AND violation_type = 'recall'
-                        ORDER BY created_at DESC
-                        LIMIT ?
-                    ''', (user_id, group_id, limit))
-                elif user_id:
-                    cursor.execute('''
-                        SELECT user_id, group_id, content, matched_word, created_at
-                        FROM violations 
-                        WHERE user_id = ? AND violation_type = 'recall'
-                        ORDER BY created_at DESC
-                        LIMIT ?
-                    ''', (user_id, limit))
-                elif group_id:
-                    cursor.execute('''
-                        SELECT user_id, group_id, content, matched_word, created_at
-                        FROM violations 
-                        WHERE group_id = ? AND violation_type = 'recall'
-                        ORDER BY created_at DESC
-                        LIMIT ?
-                    ''', (group_id, limit))
-                else:
-                    cursor.execute('''
-                        SELECT user_id, group_id, content, matched_word, created_at
-                        FROM violations 
-                        WHERE violation_type = 'recall'
-                        ORDER BY created_at DESC
-                        LIMIT ?
-                    ''', (limit,))
-                
-                results = []
-                for row in cursor.fetchall():
-                    results.append({
-                        'user_id': row[0],
-                        'group_id': row[1],
-                        'content': row[2],
-                        'message_id': row[3],  # matched_word字段存储消息ID
-                        'created_at': row[4]
-                    })
-                return results
-        except Exception as e:
-            logger.error(f"获取撤回记录失败: {e}", exc_info=True)
-            return []
     
     
     def _extract_at_users_from_message(self, data: dict) -> List[str]:
@@ -1444,9 +1398,16 @@ class WebSocketAPI:
                 help_text += """
 
 ⚡ 管理员命令：
-/help filter     - 内容过滤命令（违禁词、黑名单）
-/help banned     - 违禁图片管理命令
-/help ban        - 禁言管理命令"""
+/help filter     - 内容过滤（黑名单、违禁词）
+/help banned     - 违禁图片管理
+/help ban        - 禁言管理
+/help data       - 数据查询
+
+管理员可用指令总览（四大版块）：
+- 内容过滤：/blacklist add/remove/list/check；/word add/remove/list
+- 违禁图片：/banned add/remove/list/info/ban_image
+- 禁言管理：/ban <用户ID> [秒]；/unban <用户ID>
+- 数据查询：/violations [用户ID]；/recalls [用户ID] [群号]；/filter stats"""
             
             if is_master:
                 help_text += """
@@ -1645,7 +1606,8 @@ class WebSocketAPI:
 - 示例：/unban 123456（解除禁言）"""
                 
             elif category == 'all':
-                help_text = """📋 所有命令列表：
+                if is_master:
+                    help_text = """📋 所有命令列表：
 
 🐱 会话管理：
 /clear, /sessions, /stats, /search <关键词>, /new
@@ -1673,6 +1635,35 @@ class WebSocketAPI:
 
 👥 管理员用户管理：
 /manager add/remove/list/check
+
+💡 使用 /help <分类> 查看详细说明"""
+                elif is_admin:
+                    help_text = """📋 管理员可用命令列表：
+
+🐱 会话管理：
+/clear, /sessions, /stats, /search <关键词>, /new
+
+🛡️ 内容过滤（管理员权限）：
+/blacklist add/remove/list/check, /word add/remove/list
+
+📊 数据查询：
+/violations [用户ID], /recalls [用户ID] [群号], /filter stats
+
+🚫 违禁图片管理（管理员权限）：
+/banned add/remove/list/info/ban_image
+
+🔇 禁言管理（管理员权限）：
+/ban <用户ID> [时长], /unban <用户ID>
+
+💡 使用 /help <分类> 查看详细说明"""
+                else:
+                    help_text = """📋 所有用户可用命令列表：
+
+🐱 会话管理：
+/clear, /sessions, /stats, /search <关键词>, /new
+
+📊 数据查询：
+/filter stats
 
 💡 使用 /help <分类> 查看详细说明"""
                 

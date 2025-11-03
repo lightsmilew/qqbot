@@ -1064,3 +1064,80 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute('DELETE FROM message_cache WHERE message_id = ?', (message_id,))
             conn.commit()
+
+    def get_message_content_by_id(self, message_id: str) -> Optional[str]:
+        """通过消息ID获取缓存中的文本内容（便捷方法）。"""
+        cached = self.get_cached_message(message_id)
+        return cached.get('content') if cached else None
+
+    def record_recall_action(self, user_id: str, group_id: str, recall_type: str,
+                             operator_id: str, message_id: str, original_content: str = None):
+        """记录撤回行为到违规表（violation_type='recall'）。
+        matched_word 字段存放 message_id，content 优先存原文，缺省时写入占位。
+        """
+        try:
+            # 若未提供原始内容，尝试从缓存读取
+            if not original_content:
+                original_content = self.get_message_content_by_id(str(message_id))
+            content = original_content if original_content else f'撤回消息 ID:{message_id}'
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    INSERT INTO violations 
+                    (user_id, group_id, violation_type, content, matched_word, severity, created_at)
+                    VALUES (?, ?, 'recall', ?, ?, 'info', ?)
+                ''', (str(user_id), group_id, content, str(message_id), get_current_timestamp()))
+                conn.commit()
+        except Exception as e:
+            logger.error(f"记录撤回行为失败: {e}", exc_info=True)
+
+    def get_recall_records(self, user_id: str = None, group_id: str = None, limit: int = 50) -> List[Dict]:
+        """获取撤回记录列表（仅 violation_type='recall'）。"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                if user_id and group_id:
+                    cursor.execute('''
+                        SELECT user_id, group_id, content, matched_word, created_at
+                        FROM violations 
+                        WHERE user_id = ? AND group_id = ? AND violation_type = 'recall'
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                    ''', (str(user_id), group_id, limit))
+                elif user_id:
+                    cursor.execute('''
+                        SELECT user_id, group_id, content, matched_word, created_at
+                        FROM violations 
+                        WHERE user_id = ? AND violation_type = 'recall'
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                    ''', (str(user_id), limit))
+                elif group_id:
+                    cursor.execute('''
+                        SELECT user_id, group_id, content, matched_word, created_at
+                        FROM violations 
+                        WHERE group_id = ? AND violation_type = 'recall'
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                    ''', (group_id, limit))
+                else:
+                    cursor.execute('''
+                        SELECT user_id, group_id, content, matched_word, created_at
+                        FROM violations 
+                        WHERE violation_type = 'recall'
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                    ''', (limit,))
+                results = []
+                for row in cursor.fetchall():
+                    results.append({
+                        'user_id': row[0],
+                        'group_id': row[1],
+                        'content': row[2],
+                        'message_id': row[3],  # matched_word字段存储消息ID
+                        'created_at': row[4]
+                    })
+                return results
+        except Exception as e:
+            logger.error(f"获取撤回记录失败: {e}", exc_info=True)
+            return []

@@ -6,7 +6,7 @@ from typing import List, Dict
 from data.database import DatabaseManager
 from datetime import datetime, timezone, timedelta
 from logger_config import get_logger
-
+from config import MAX_CONTEXT_LENGTH
 # 定义东八区
 CST = timezone(timedelta(hours=8))
 
@@ -19,7 +19,7 @@ class SessionManager:
             self.db = db_instance
         else:
             self.db = DatabaseManager(db_path)
-        self.max_context_length = 10  # 最大上下文消息数量
+        self.max_context_length = MAX_CONTEXT_LENGTH  # 最大上下文消息数量
     
     def get_or_create_session(self, user_id: str, group_id: str = None, 
                              session_type: str = 'private') -> str:
