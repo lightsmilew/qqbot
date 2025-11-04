@@ -19,7 +19,7 @@ DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"  # 豆包API基础U
 MASTER_USER_ID = "1529182157"  # 主人账号ID，可以修改为其他账号
 
 # 机器人配置
-DEFAULT_BOT_CARD = "浅笑"  # 默认群名片
+DEFAULT_BOT_CARD = "小喵"  # 默认群名片
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
 # 人格配置

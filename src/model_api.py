@@ -1,4 +1,5 @@
 from openai import OpenAI
+from openai import BadRequestError
 from typing import List, Dict, Optional
 from logger_config import get_logger
 
@@ -432,6 +433,13 @@ class MODELAPI:
                     if b64:
                         return b64
                 return "生成成功但未返回b64数据"
+        except BadRequestError as e:
+            # 处理方舟接口400错误（如敏感内容）并返回友好提示
+            err_text = str(e)
+            if 'OutputImageSensitiveContentDetected' in err_text:
+                return "输出可能包含敏感信息，请更换更安全的提示词喵~"
+            logger.error(f"文生图生成失败: {e}", exc_info=True)
+            return "未知错误，请稍后再试喵~"
         except Exception as e:
             logger.error(f"文生图生成失败: {e}", exc_info=True)
             return "抱歉，生成图片失败，请稍后再试喵~"

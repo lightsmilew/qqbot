@@ -3,7 +3,6 @@ import json
 import sys
 import os
 import asyncio
-from typing import Optional
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import model_api as model_api
@@ -12,19 +11,20 @@ import tools as tl
 from session_manager import SessionManager
 from content_filter import ContentFilter
 from trigger_config import TriggerConfig
-from data.database import DatabaseManager, get_current_timestamp
-from typing import List, Dict
+from data.database import DatabaseManager
+from typing import List
 from logger_config import get_logger
 from config import MASTER_USER_ID
+from config import DEFAULT_BOT_CARD
 from config import MAX_CONTEXT_LENGTH
 # 获取日志记录器
 logger = get_logger('websocket')
 
 class WebSocketAPI:
-    def __init__(self, uri, deepseek_api_key=None, doubao_api_key=None, master_user_id=MASTER_USER_ID):
+    def __init__(self, uri, deepseek_api_key=None, doubao_api_key=None):
         self.uri = uri
         self.connection = None
-        self.master_user_id = master_user_id  # 主人账号ID
+        self.master_user_id = MASTER_USER_ID  # 主人账号ID
         self.model_api = model_api.MODELAPI(deepseek_api_key=deepseek_api_key, doubao_api_key=doubao_api_key)
         # 创建共享的数据库实例
         self.db = DatabaseManager()
@@ -33,7 +33,7 @@ class WebSocketAPI:
         self.content_filter = ContentFilter(db_instance=self.db)
         self.trigger_config = TriggerConfig()
         self.bot_cards = {}  # 存储每个群的群名片 {group_id: card}
-        self.default_bot_card = '浅笑'  # 默认群名片
+        self.default_bot_card = DEFAULT_BOT_CARD  # 默认群名片
         self.enable_group_conversation = True  # 启用群聊统一会话
         self._send_lock = asyncio.Lock()  # 添加发送锁，确保并发安全
         self._response_queue = asyncio.Queue()  # API响应队列
@@ -176,7 +176,7 @@ class WebSocketAPI:
         management_commands = [
             '/help', '/clear', '/sessions', '/stats', '/search', '/new',
             '/blacklist', '/word', '/violations', '/recalls', '/filter', 
-            '/persona', '/trigger', '/group', '/banned', '/admin', '/ban', '/unban', '/manager'
+            '/persona', '/trigger', '/group', '/banned', '/admin', '/mute', '/unmute', '/manager'
         ]
         
         return command in management_commands
@@ -293,7 +293,7 @@ class WebSocketAPI:
                     if rep_imgs:
                         image_urls.extend([u for u in rep_imgs if u])
                     if replied_message_content:
-                        logger.info(f"[私聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
+                        logger.debug(f"[私聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
         
         # 如果存在被回复的消息，将其内容附加到当前消息前
         if replied_message_content:
@@ -417,27 +417,13 @@ class WebSocketAPI:
             # 添加助手回复到会话
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
             
-            # 发送回复
-            reply = {
-                "action": "send_private_msg",
-                "params": {
-                    "user_id": user_id,
-                    "message": reply_content
-                }
-            }
-            await self.send(reply)
+            # 发送回复（统一封装）
+            await self.send_reply(user_id, reply_content, None)
             
         except Exception as e:
             logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
-            # 发送错误回复
-            error_reply = {
-                "action": "send_private_msg",
-                "params": {
-                    "user_id": user_id,
-                    "message": "抱歉，我现在有点忙，请稍后再试喵~"
-                }
-            }
-            await self.send(error_reply)
+            # 发送错误回复（统一封装）
+            await self.send_reply(user_id, "抱歉，我现在有点忙，请稍后再试喵~", None)
     async def handle_group_message(self,data):
         # 使用新的触发词配置系统
         self_id = data.get('self_id')
@@ -462,7 +448,7 @@ class WebSocketAPI:
                     if rep_imgs:
                         image_urls.extend([u for u in rep_imgs if u])
                     if replied_message_content:
-                        logger.info(f"[群聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
+                        logger.debug(f"[群聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
             elif seg.get('type') == 'at':
                 # 处理@消息
                 at_qq = seg.get('data', {}).get('qq', '')
@@ -584,21 +570,7 @@ class WebSocketAPI:
             await self.handle_session_command(sender.get('user_id'), content, nickname, group_id, data)
             return
         
-        # 处理总结群聊消息
-        if trigger_results['at_trigger'] and "总结" in content:
-            response = http_api.get_group_msg_history(group_id, count=MAX_CONTEXT_LENGTH)
-            # 处理历史消息
-            history_message = tl.extract_group_messages_for_summary(response)
-            model_response = self.model_api.summarize_group_messages(history_message)
-            send_group_message = {
-                "action": "send_group_msg",
-                "params": {
-                    "group_id": group_id,
-                    "message": model_response
-                }
-            }
-            await self.send(send_group_message)
-            return  # 确保总结功能执行后直接返回，不继续执行后续逻辑
+        # 取消@触发总结，改为命令触发
         
         # 检查是否应该触发机器人回复
         if trigger_results['should_trigger']:
@@ -710,44 +682,25 @@ class WebSocketAPI:
                         "text": reply_content
                     }
                 })
-                
-                # 注意：如果使用了识图功能，不再原样返回图片，因为AI已经在回复中分析了图片
-                # 如果需要原样返回图片，可以取消下面的注释
-                # for img_url in image_urls:
-                #     reply_message.append({
-                #         "type": "image",
-                #         "data": {
-                #             "file": img_url,
-                #             "summary": "[图片]"
-                #         }
-                #     })
-                
-                reply = {
-                    "action": "send_group_msg",
-                    "params": {
-                        "group_id": group_id,
-                        "message": reply_message
-                    }
-                }
-                await self.send(reply)
+                             
+                # 统一封装发送（按既定段，避免二次加表情包）
+                await self.send_reply(
+                    sender.get('user_id'),
+                    group_id=group_id,
+                    segments=reply_message
+                )
                 
             except Exception as e:
                 logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
-                # 发送错误回复
-                error_reply = {
-                    "action": "send_group_msg",
-                    "params": {
-                        "group_id": group_id,
-                        "message": [{
-                            "type": "at",
-                            "data": {"qq": sender.get('user_id')}
-                        }, {
-                            "type": "text",
-                            "data": {"text": "抱歉，我现在有点忙，请稍后再试喵~"}
-                        }]
-                    }
-                }
-                await self.send(error_reply)
+                # 发送错误回复（统一封装）
+                await self.send_reply(
+                    sender.get('user_id'),
+                    group_id=group_id,
+                    segments=[
+                        {"type": "at", "data": {"qq": sender.get('user_id')}},
+                        {"type": "text", "data": {"text": "抱歉，我现在有点忙，请稍后再试喵~"}}
+                    ]
+                )
     
     def check_permission(self, user_id: str, permission: str) -> bool:
         """
@@ -846,34 +799,36 @@ class WebSocketAPI:
                 new_session_id = self.session_manager.switch_session(user_id, group_id)
                 await self.send_reply(user_id, "已创建新会话喵~", group_id)
             
-            elif cmd in ['/donate', '/打赏']:
-                # 固定回发指定图片文件ID，并附加感谢文本；无需用户附图
+            elif cmd in ['/summary', '/总结']:
+                # 群聊总结功能（命令触发）
+                if not group_id:
+                    await self.send_reply(user_id, "此命令仅在群聊中可用喵~", group_id)
+                    return
                 try:
-                    file_value = "13EA629276EB11A1F6795F5B6C045138.jpg"
-                    msg_payload = [
-                        {
-                            "type": "image",
-                            "data": {"file": file_value, "summary": "[图片]"}
-                        },
-                        {
-                            "type": "text",
-                            "data": {"text": "\n💝 感谢打赏喵~"}
-                        }
-                    ]
-                    if group_id:
-                        payload = {
-                            "action": "send_group_msg",
-                            "params": {"group_id": group_id, "message": msg_payload}
-                        }
-                    else:
-                        payload = {
-                            "action": "send_private_msg",
-                            "params": {"user_id": user_id, "message": msg_payload}
-                        }
-                    await self.send(payload)
+                    # 可选参数：条数
+                    count = MAX_CONTEXT_LENGTH
+                    if len(parts) > 1 and parts[1].isdigit():
+                        count = max(1, min(int(parts[1]), 100))
+                    response = http_api.get_group_msg_history(group_id, count=count)
+                    history_message = tl.extract_group_messages_for_summary(response)
+                    model_response = self.model_api.summarize_group_messages(history_message)
+                    await self.send_reply(
+                        user_id,
+                        group_id=group_id,
+                        segments=[{"type": "text", "data": {"text": model_response}}]
+                    )
                 except Exception as e:
-                    logger.error(f"处理打赏命令失败: {e}", exc_info=True)
-                    await self.send_reply(user_id, "❌ 打赏信息处理失败，请稍后再试喵~", group_id)
+                    logger.error(f"总结命令失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, "❌ 总结失败，请稍后再试喵~", group_id)
+            
+            elif cmd in ['/donate', '/打赏']:
+                # 固定回发指定图片文件ID，并附加感谢文本；使用封装的发送
+                file_value = "13EA629276EB11A1F6795F5B6C045138.jpg"
+                msg_payload = [
+                    {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
+                    {"type": "text", "data": {"text": "\n💝 感谢打赏喵~"}}
+                ]
+                await self.send_reply(user_id, group_id=group_id, segments=msg_payload)
 
             elif cmd == '/draw':
                 if len(parts) < 2:
@@ -883,52 +838,23 @@ class WebSocketAPI:
                 if not prompt:
                     await self.send_reply(user_id, "请提供提示词，例如：/draw 可爱猫娘头像，二次元", group_id)
                     return
-                try:
-                    image_result = self.model_api.generate_image(prompt)
-                    # 校验是否为可用URL，不合法则以文本返回错误
-                    if isinstance(image_result, str) and (
-                        image_result.startswith("http://") or image_result.startswith("https://")
-                    ):
-                        # 以图片消息发送（OneBot 段），不直接发送文本URL
-                        if group_id:
-                            draw_msg = {
-                                "action": "send_group_msg",
-                                "params": {
-                                    "group_id": group_id,
-                                    "message": [
-                                        {
-                                            "type": "image",
-                                            "data": {
-                                                "file": image_result,
-                                                "summary": "[图片]"
-                                            }
-                                        }
-                                    ]
-                                }
-                            }
-                        else:
-                            draw_msg = {
-                                "action": "send_private_msg",
-                                "params": {
-                                    "user_id": user_id,
-                                    "message": [
-                                        {
-                                            "type": "image",
-                                            "data": {
-                                                "file": image_result,
-                                                "summary": "[图片]"
-                                            }
-                                        }
-                                    ]
-                                }
-                            }
-                        await self.send(draw_msg)
-                    else:
-                        # 返回的不是合法URL，作为错误文本回复
-                        await self.send_reply(user_id, f"❌ 生成图片失败：{image_result}", group_id)
-                except Exception as e:
-                    logger.error(f"绘图命令失败: {e}", exc_info=True)
-                    await self.send_reply(user_id, f"❌ 生成图片失败：{e}", group_id)
+                image_result = self.model_api.generate_image(prompt)
+                # 校验是否为可用URL，不合法则以文本返回错误
+                if isinstance(image_result, str) and (
+                    image_result.startswith("http://") or image_result.startswith("https://")
+                ):
+                    # 以图片消息发送（OneBot 段），不直接发送文本URL；使用统一封装
+                    await self.send_reply(
+                        user_id,
+                        group_id=group_id,
+                        segments=[{
+                            "type": "image",
+                            "data": {"file": image_result, "summary": "[图片]"}
+                        }]
+                    )
+                else:
+                    # 返回的不是合法URL，作为错误文本回复
+                    await self.send_reply(user_id, f"❌ 生成图片失败：{image_result}", group_id)
                 
             # 黑名单管理命令
             elif cmd == '/blacklist':
@@ -1046,14 +972,14 @@ class WebSocketAPI:
                 await self.handle_admin_group_command(user_id, parts, group_id)
             
             # 禁言命令
-            elif cmd == '/ban':
+            elif cmd == '/mute':
                 if not self.check_permission(user_id, 'ban'):
                     await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
                     return
                 await self.handle_ban_command(user_id, parts, group_id)
             
             # 解除禁言命令
-            elif cmd == '/unban':
+            elif cmd == '/unmute':
                 if not self.check_permission(user_id, 'ban'):
                     await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
                     return
@@ -1103,34 +1029,54 @@ class WebSocketAPI:
         except Exception as e:
             logger.error(f"撤回消息失败: {e}", exc_info=True)
     
-    async def send_reply(self, user_id: str, message: str, group_id: str = None):
-        """发送回复消息"""
+    async def send_reply(self, user_id: str, message: str = "", group_id: str = None,
+                         segments: list = None):
+        """发送回复消息（不附加表情包）"""
+
+        # 如果提供了自定义段，直接发送，并按需单独附加表情包
+        if segments is not None:
+            if group_id:
+                payload = {
+                    "action": "send_group_msg",
+                    "params": {"group_id": group_id, "message": segments}
+                }
+            else:
+                payload = {
+                    "action": "send_private_msg",
+                    "params": {"user_id": user_id, "message": segments}
+                }
+            await self.send(payload)
+            return
+
         if group_id:
-            # 群聊回复
-            reply = {
+            # 群聊回复：第一条发送文字（含@），表情包单独发送第二条
+            text_segments = [{
+                "type": "at",
+                "data": {"qq": user_id}
+            }, {
+                "type": "text",
+                "data": {"text": message}
+            }]
+            text_reply = {
                 "action": "send_group_msg",
                 "params": {
                     "group_id": group_id,
-                    "message": [{
-                        "type": "at",
-                        "data": {"qq": user_id}
-                    }, {
-                        "type": "text",
-                        "data": {"text": message}
-                    }]
+                    "message": text_segments
                 }
             }
+            await self.send(text_reply)
+            # 未提供 segments 时不附加表情包
         else:
-            # 私聊回复
-            reply = {
+            # 私聊回复：第一条发送文字，表情包单独发送第二条
+            text_reply = {
                 "action": "send_private_msg",
                 "params": {
                     "user_id": user_id,
                     "message": message
                 }
             }
-        
-        await self.send(reply)
+            await self.send(text_reply)
+            # 未提供 segments 时不附加表情包
     
     async def handle_notice_message(self, data):
         """处理通知消息（如撤回消息、戳一戳等）"""
@@ -1473,7 +1419,7 @@ class WebSocketAPI:
 
 使用 /help <分类> 查看具体命令：
 
-/📋 基础命令（所有用户可用）：
+📋 基础命令（所有用户可用）：
 /help session    - 会话管理命令
 /help draw       - 绘图命令
 /help donate     - 打赏命令
@@ -1485,13 +1431,13 @@ class WebSocketAPI:
 ⚡ 管理员命令：
 /help filter     - 内容过滤（黑名单、违禁词）
 /help banned     - 违禁图片管理
-/help ban        - 禁言管理
+/help mute       - 禁言管理
 /help data       - 数据查询
 
 管理员可用指令总览（四大版块）：
 - 内容过滤：/blacklist add/remove/list/check；/word add/remove/list
 - 违禁图片：/banned add/remove/list/info/ban_image
-- 禁言管理：/ban <用户ID> [秒]；/unban <用户ID>
+- 禁言管理：/mute <用户ID> [秒]；/unmute <用户ID>
 - 数据查询：/violations [用户ID]；/recalls [用户ID] [群号]；/filter stats"""
             
             if is_master:
@@ -1573,6 +1519,7 @@ class WebSocketAPI:
 /violations [用户ID]             # 查看违规记录
 /recalls [用户ID] [群号]         # 查看撤回记录
 /filter stats                   # 查看过滤统计
+/summary [条数]                 # 总结最近群聊消息（仅群聊）
 
 💡 这些命令帮助您查看系统数据"""
                 
@@ -1682,7 +1629,7 @@ class WebSocketAPI:
 
 ⚡ 管理员 - 内容管理权限
   - 违禁词管理 (/word)
-  - 禁言管理 (/ban, /unban)
+  - 禁言管理 (/mute, /unmute)
   - 黑名单管理 (/blacklist)
   - 违禁图片管理 (/banned)
   - 数据查询 (/violations, /recalls, /filter stats)
@@ -1697,17 +1644,17 @@ class WebSocketAPI:
 - 主人可以添加/移除管理员
 - 所有权限操作都有日志记录"""
             
-            elif category == 'ban':
+            elif category == 'mute':
                 help_text = """🔇 禁言管理命令：
 
-/ban <用户ID> [时长(秒)]          # 禁言用户
-/unban <用户ID>                   # 解除用户禁言
+/mute <用户ID> [时长(秒)]         # 禁言用户
+/unmute <用户ID>                  # 解除用户禁言
 
 💡 使用说明：
 - 此命令仅在群聊中可用
 - 默认时长：300秒（5分钟）
 - 时长范围：1秒 ~ 2592000秒（30天）
-- 示例：/ban 123456 600（禁言10分钟）
+- 示例：/mute 123456 600（禁言10分钟）
 - 示例：/unban 123456（解除禁言）"""
                 
             elif category == 'all':
@@ -1736,7 +1683,7 @@ class WebSocketAPI:
 /admin add/remove/list/info/status
 
 🔇 禁言管理：
-/ban <用户ID> [时长], /unban <用户ID>
+/mute <用户ID> [时长], /unmute <用户ID>
 
 👥 管理员用户管理：
 /manager add/remove/list/check
@@ -1764,7 +1711,7 @@ class WebSocketAPI:
 /banned add/remove/list/info/ban_image
 
 🔇 禁言管理（管理员权限）：
-/ban <用户ID> [时长], /unban <用户ID>
+/mute <用户ID> [时长], /unmute <用户ID>
 
 🎨 绘图：
 /draw <提示词>
@@ -2210,13 +2157,13 @@ class WebSocketAPI:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list/info/status", group_id)
     
     async def handle_ban_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理禁言命令"""
+        """处理禁言命令（/mute）"""
         if not group_id:
             await self.send_reply(user_id, "❌ 此命令仅在群聊中可用", group_id)
             return
         
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/ban <用户ID> [时长(秒)]\n示例：/ban 123456 300（禁言5分钟）", group_id)
+            await self.send_reply(user_id, "使用方法：/mute <用户ID> [时长(秒)]\n示例：/mute 123456 300（禁言5分钟）", group_id)
             return
         
         target_user = parts[1]
@@ -2251,7 +2198,7 @@ class WebSocketAPI:
             return
         
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/unban <用户ID>\n示例：/unban 123456", group_id)
+            await self.send_reply(user_id, "使用方法：/unmute <用户ID>\n示例：/unmute 123456", group_id)
             return
         
         target_user = parts[1]
