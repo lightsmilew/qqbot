@@ -1065,6 +1065,24 @@ class DatabaseManager:
             cursor.execute('DELETE FROM message_cache WHERE message_id = ?', (message_id,))
             conn.commit()
 
+    def clear_group_conversation_history(self, group_id: str) -> bool:
+        """清除指定群聊的统一会话历史（删除 messages 表中对应记录）。"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    DELETE FROM messages 
+                    WHERE session_id IN (
+                        SELECT session_id FROM sessions 
+                        WHERE group_id = ? AND is_group_conversation = 1
+                    )
+                ''', (group_id,))
+                conn.commit()
+            return True
+        except Exception as e:
+            logger.error(f"清除群聊会话失败: {e}", exc_info=True)
+            return False
+
     def get_message_content_by_id(self, message_id: str) -> Optional[str]:
         """通过消息ID获取缓存中的文本内容（便捷方法）。"""
         cached = self.get_cached_message(message_id)

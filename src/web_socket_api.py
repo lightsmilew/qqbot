@@ -1,3 +1,4 @@
+from re import L
 import websockets
 import json
 import sys
@@ -973,17 +974,22 @@ class WebSocketAPI:
             
             # 禁言命令
             elif cmd == '/mute':
-                if not self.check_permission(user_id, 'ban'):
+                # 允许用户自禁言（/mute me <秒> 或 /mute <自己ID> <秒>）无需管理员权限
+                is_self_mute = False
+                if len(parts) > 1:
+                    target_token = parts[1]
+                    is_self_mute = (target_token.lower() == 'me') or (target_token == str(user_id))
+                if not is_self_mute and not self.check_permission(user_id, 'ban'):
                     await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
                     return
-                await self.handle_ban_command(user_id, parts, group_id)
+                await self.handle_mute_command(user_id, parts, group_id)
             
             # 解除禁言命令
             elif cmd == '/unmute':
                 if not self.check_permission(user_id, 'ban'):
                     await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
                     return
-                await self.handle_unban_command(user_id, parts, group_id)
+                await self.handle_unmute_command(user_id, parts, group_id)
             
             # 管理员用户管理命令（仅主人）
             elif cmd == '/manager':
@@ -1647,7 +1653,9 @@ class WebSocketAPI:
             elif category == 'mute':
                 help_text = """🔇 禁言管理命令：
 
-/mute <用户ID> [时长(秒)]         # 禁言用户
+/mute me <时长(秒)>               # 自己禁言
+/mute <自己ID> <时长(秒)>         # 自己禁言（使用自己的用户ID）
+/mute <用户ID> [时长(秒)]         # 管理员禁言他人
 /unmute <用户ID>                  # 解除用户禁言
 
 💡 使用说明：
@@ -1845,19 +1853,13 @@ class WebSocketAPI:
             
         elif action == 'clear':
             if group_id:
-                # 清除群聊统一会话
+                # 清除群聊统一会话（移到数据库层）
                 try:
-                    with self.session_manager.db.get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute('''
-                            DELETE FROM messages 
-                            WHERE session_id IN (
-                                SELECT session_id FROM sessions 
-                                WHERE group_id = ? AND is_group_conversation = 1
-                            )
-                        ''', (group_id,))
-                        conn.commit()
-                    await self.send_reply(user_id, f"已清除群聊 {group_id} 的统一会话历史", group_id)
+                    ok = self.session_manager.db.clear_group_conversation_history(group_id)
+                    if ok:
+                        await self.send_reply(user_id, f"已清除群聊 {group_id} 的统一会话历史", group_id)
+                    else:
+                        await self.send_reply(user_id, f"清除群聊会话失败，请稍后再试喵~", group_id)
                 except Exception as e:
                     logger.error(f"清除群聊会话失败: {e}", exc_info=True)
                     await self.send_reply(user_id, f"清除群聊会话失败：{e}", group_id)
@@ -2156,18 +2158,32 @@ class WebSocketAPI:
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list/info/status", group_id)
     
-    async def handle_ban_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理禁言命令（/mute）"""
+    async def handle_mute_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理禁言命令（/mute）
+        支持：
+        - /mute me <秒>    # 自己禁言
+        - /mute uid <秒>   # 自己禁言（uid 作为别名）
+        - /mute <用户ID> [秒]  # 管理员禁言他人
+        """
         if not group_id:
             await self.send_reply(user_id, "❌ 此命令仅在群聊中可用", group_id)
             return
         
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/mute <用户ID> [时长(秒)]\n示例：/mute 123456 300（禁言5分钟）", group_id)
+            await self.send_reply(user_id, "使用方法：\n/mute me <时长(秒)>\n/mute uid <时长(秒)>\n/mute <用户ID> [时长(秒)]", group_id)
             return
         
-        target_user = parts[1]
-        duration = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 300  # 默认300秒（5分钟）
+        # 自己禁言
+        if parts[1].lower() == 'me' or parts[1] == str(user_id):
+            if len(parts) < 3 or not parts[2].isdigit():
+                await self.send_reply(user_id, "使用方法：/mute me <时长(秒)>", group_id)
+                return
+            target_user = str(user_id)
+            duration = int(parts[2])
+        else:
+            # 管理员禁言他人
+            target_user = parts[1]
+            duration = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 300  # 默认300秒（5分钟）
         
         # 限制时长范围：1秒到2592000秒（30天）
         if duration < 1:
@@ -2184,6 +2200,7 @@ class WebSocketAPI:
                 await self.send_reply(user_id, f"✅ 已禁言用户 {target_user}，时长：{time_str}", group_id)
                 logger.info(f"用户 {user_id} 在群 {group_id} 禁言了用户 {target_user}，时长：{duration}秒")
             else:
+                logger.error(f"禁言失败：{result.get('message', '未知错误')}")
                 await self.send_reply(user_id, f"❌ 禁言失败：{result.get('message', '未知错误')}", group_id)
         except ValueError:
             await self.send_reply(user_id, "❌ 时长必须是数字", group_id)
@@ -2191,8 +2208,8 @@ class WebSocketAPI:
             logger.error(f"禁言用户失败: {e}", exc_info=True)
             await self.send_reply(user_id, f"❌ 禁言失败：{e}", group_id)
     
-    async def handle_unban_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理解除禁言命令"""
+    async def handle_unmute_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理解除禁言命令（/unmute）"""
         if not group_id:
             await self.send_reply(user_id, "❌ 此命令仅在群聊中可用", group_id)
             return
