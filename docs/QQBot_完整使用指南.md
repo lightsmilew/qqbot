@@ -11,7 +11,7 @@ QQBot/
 ├── src/
 │   ├── main.py                 # 主程序入口
 │   ├── web_socket_api.py       # WebSocket消息处理
-│   ├── deepseek_api.py         # DeepSeek AI API集成
+│   ├── model_api.py            # 模型与AI逻辑封装
 │   ├── session_manager.py      # 会话管理
 │   ├── data/
 │   │   ├── database.py         # 数据库管理
@@ -41,7 +41,7 @@ python src/data/db_maintenance.py
 
 ### 功能特性
 - **自动会话创建**：首次对话自动创建会话
-- **上下文记忆**：AI能记住之前的对话内容（最多10条消息）
+- **上下文记忆**：AI能记住之前的对话内容（默认最多30条消息，可配）
 - **私聊/群聊分离**：不同场景的会话独立管理
 - **图片支持**：保存和传递图片URL
 - **群聊统一会话**：支持群聊中的多用户连续对话
@@ -54,7 +54,6 @@ python src/data/db_maintenance.py
 /clear                   # 清除当前会话
 /sessions                # 查看会话列表
 /stats                   # 查看会话统计
-/search <关键词>         # 搜索历史消息
 /new                     # 创建新会话
 ```
 
@@ -103,6 +102,72 @@ python src/data/db_maintenance.py
 /persona list                    # 查看可用人格
 /persona switch <人格名>         # 切换AI人格
 /persona current                # 查看当前人格
+/persona character <音色名>      # 切换AI语音音色（仅主人）
+（无参数）/persona character     # 显示当前AI语音音色（仅主人）
+```
+
+## 🎙️ AI 语音模式
+
+### 功能说明
+- 支持在群聊中以语音形式回复（TTS）。
+- 默认回复模式为文本，默认音色为“傲娇少女”。
+- 仅主人可以切换回复模式和音色。
+
+### 相关命令
+```
+/replymode text|voice            # 切换回复模式（仅主人）
+/voices                         # 获取可用AI音色列表（仅主人，返回原始数据）
+/persona character <音色名>      # 切换AI语音音色（仅主人）
+```
+
+### 使用示例
+```
+# 切换为语音模式
+/replymode voice
+
+# 查看可用音色
+/voices
+
+# 切换音色
+/persona character 傲娇少女
+```
+
+## 🔇 禁言管理
+
+### 功能说明
+- 支持自我禁言与管理员禁言；解除禁言；以及机器人自我禁言（仅主人）。
+- 仅群聊生效（除机器人自我禁言外）。
+
+### 命令
+```
+/mute me <时长(秒)>               # 自己禁言
+/mute <自己ID> <时长(秒)>         # 自己禁言（使用自己的用户ID）
+/mute <用户ID> [时长(秒)]         # 管理员禁言他人
+/unmute <用户ID>                  # 解除用户禁言
+
+# 机器人自我禁言（仅主人）
+/botmute on                       # 开启后仅响应解禁命令
+/botmute off                      # 关闭自我禁言
+```
+
+### 说明
+- 时长范围：1秒 ~ 2,592,000秒（30天）。
+- 默认禁言时长（未提供参数时）：300秒。
+- 机器人自我禁言开启后，只响应 `/botmute off` 解禁命令。
+
+## 🎨 绘图
+
+### 功能说明
+- 根据提示词生成图片，返回可直接发送的图片URL并由机器人以图片消息发送。
+
+### 命令
+```
+/draw <提示词>
+```
+
+### 示例
+```
+/draw 可爱猫娘头像，日系插画，高清，粉色调
 ```
 
 ## 🎛️ 触发词配置系统
@@ -234,6 +299,60 @@ python src/data/db_maintenance.py
 - `/recall 1976496318` - 查看特定消息的撤回详情
 
 ### 过滤统计
+## 🛠️ 高级管理命令
+
+以下命令需要主人或管理员权限：
+
+### 黑名单管理（管理员/主人）
+```
+/blacklist add [global/group] <用户ID或@用户> [原因]
+/blacklist remove [global/group] <用户ID或@用户>
+/blacklist list [global/group]
+/blacklist check <用户ID或@用户>
+```
+说明：`global` 为全局黑名单；`group` 仅当前群聊生效。
+
+### 违禁词管理（管理员/主人）
+```
+/word add <违禁词> [类型] [严重程度]
+/word remove <违禁词>
+/word list
+```
+类型：exact/contains/regex；严重程度：warning/mute/block。
+
+### 违禁图片管理（管理员/主人）
+```
+/banned add <文件名> [原因] [严重程度]
+/banned remove <文件名>
+/banned list
+/banned info <文件名>
+/banned ban_image [原因] [严重程度]   # 发送图片+命令可快捷添加
+```
+
+### 数据查询（管理员/主人）
+```
+/violations [用户ID]
+/recalls [用户ID] [群号]
+/recall <消息ID>
+/filter stats
+```
+
+### 管理员群聊（仅主人）
+```
+/admin add <群聊ID> [群聊名称]
+/admin remove <群聊ID>
+/admin list
+/admin info <群聊ID>
+/admin status
+```
+
+### 管理员用户（仅主人）
+```
+/manager add <用户ID或@用户>
+/manager remove <用户ID或@用户>
+/manager list
+/manager check <用户ID或@用户>
+```
 ```
 /filter stats
 ```
@@ -384,17 +503,21 @@ from src.data.db_maintenance import show_database_stats
 show_database_stats()
 ```
 
-## 🎛️ 权限管理
+## 🎛️ 权限与触发
 
-### 命令权限
-- **会话管理命令**：所有用户都可以使用
-- **内容过滤命令**：只有特定用户（1529182157）可以使用
-- **数据查询命令**：只有特定用户（1529182157）可以使用
-- **管理员群聊**：只有管理员群聊才启用内容过滤功能
+### 权限分级
+- **👑 主人 (master)**：拥有所有权限；可执行管理员/配置类命令（如 `/persona`、`/trigger`、`/group`、`/admin`、`/manager`、`/replymode`、`/voices` 等）。
+- **⚡ 管理员 (admin)**：内容管理权限；可执行 `/word`（违禁词）、`/blacklist`（黑名单）、`/mute`/`/unmute`（禁言）、`/banned`（违禁图片）、`/violations`、`/recalls`、`/filter stats` 等。
+- **👤 普通用户**：可使用会话类与基础功能命令（如 `/clear`、`/sessions`、`/stats`、`/new`、`/draw`、`/donate`）。
+
+主人账号由 `config.py` 中的 `MASTER_USER_ID` 指定；管理员用户由主人通过 `/manager add` 添加。
+
+### 管理员群聊
+- 仅在“管理员群聊”内启用内容过滤与违禁图检测；管理员群聊由主人通过 `/admin add` 配置。
 
 ### 触发机制
-- **私聊**：任何以 `/` 开头的消息都会触发命令处理
-- **群聊**：支持@触发、关键词触发、命令触发等多种方式
+- **私聊**：以 `/` 开头的命令自动触发。
+- **群聊**：支持 @ 触发、关键词触发、命令触发（可通过 `/trigger` 配置开关与关键词）。
 
 ## 🔍 撤回消息处理
 
@@ -453,8 +576,8 @@ show_database_stats()
 # 查看会话统计
 /stats
 
-# 搜索历史消息
-/search 关键词
+# 获取群聊最近消息并总结
+/summary [群号] [条数]
 
 # 查看会话列表
 /sessions

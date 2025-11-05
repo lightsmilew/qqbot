@@ -46,6 +46,9 @@ class WebSocketAPI:
         self._message_handler = None  # 消息处理回调
         # 机器人自我禁言状态：开启后仅响应解禁命令
         self.self_muted = False
+        # 回复模式与AI语音音色
+        self.reply_mode = 'text'  # 可选：'text' 或 'voice'
+        self.voice_character = 'lucy-voice-suxinjiejie'
         self._initialize_all_group_cards()
         logger.info("✅ WebSocketAPI 初始化完成")
     
@@ -180,7 +183,7 @@ class WebSocketAPI:
         
         # 管理命令列表
         management_commands = [
-            '/help', '/clear', '/sessions', '/stats', '/search', '/new',
+            '/help', '/clear', '/sessions', '/stats', '/new', '/voices', '/replymode',
             '/blacklist', '/word', '/violations', '/recalls', '/filter', 
             '/persona', '/trigger', '/group', '/banned', '/admin', '/mute', '/unmute', '/manager'
         ]
@@ -275,7 +278,6 @@ class WebSocketAPI:
         if self.check_blacklist(str(user_id), None):
             logger.info(f"黑名单用户 {user_id} 尝试使用功能，已拒绝")
             return  # 直接返回，不处理任何功能
-        
         nickname = sender.get('nickname') or str(sender.get('user_id', ''))
         content = ''
         image_urls = []
@@ -710,21 +712,49 @@ class WebSocketAPI:
                     # 使用传统独立会话模式
                     self.session_manager.add_assistant_message(session_id, sender.get('user_id'), reply_content)
                 
-                # 文字部分
-                reply_message.append({
-                    "type": "text",
-                    "data": {
-                        "text": reply_content
-                    }
-                })
-                             
-                # 统一封装发送（按既定段，避免二次加表情包）
-                await self.send_reply(
-                    sender.get('user_id'),
-                    group_id=group_id,
-                    segments=reply_message,
-                    add_sticker=True
-                )
+                # 根据回复模式发送
+                if self.reply_mode == 'voice':
+                    try:
+                        _ = http_api.send_group_ai_record(group_id, self.voice_character, reply_content)
+                        try:
+                            parsed = json.loads(_) if _ else {}
+                        except Exception:
+                            parsed = {}
+                        # 记录失败状态
+                        if isinstance(parsed, dict) and (
+                            (parsed.get('status') and str(parsed.get('status')).lower() != 'ok')
+                            or (parsed.get('retcode') not in [None, 0])
+                        ):
+                            logger.error(f"发送AI语音返回失败: {_}")
+                            await self.send_reply(
+                                sender.get('user_id'),
+                                f"❌ AI语音发送失败：请检查AI语音音色是否正确",
+                                group_id
+                            )
+                        # 语音发送成功/失败不在此处格式化，保持原样
+                    except Exception as e:
+                        logger.error(f"发送AI语音失败: {e}", exc_info=True)
+                        # 捕获异常也进行提示
+                        await self.send_reply(
+                            sender.get('user_id'),
+                            "❌ AI语音发送失败，请稍后再试",
+                            group_id
+                        )
+                else:
+                    # 文字部分
+                    reply_message.append({
+                        "type": "text",
+                        "data": {
+                            "text": reply_content
+                        }
+                    })
+                    # 统一封装发送（按既定段，避免二次加表情包）
+                    await self.send_reply(
+                        sender.get('user_id'),
+                        group_id=group_id,
+                        segments=reply_message,
+                        add_sticker=True
+                    )
                 
             except Exception as e:
                 logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
@@ -861,17 +891,33 @@ class WebSocketAPI:
                 
                 await self.send_reply(user_id, stats_text, group_id)
                 
-            elif cmd == '/search' and len(parts) > 1:
-                keyword = ' '.join(parts[1:])
-                results = self.session_manager.search_messages(user_id, keyword, 5)
-                if results:
-                    search_text = f"🔍 搜索结果（关键词：{keyword}）：\n"
-                    for i, result in enumerate(results, 1):
-                        search_text += f"{i}. {result['content']}\n"
-                else:
-                    search_text = f"没有找到包含 '{keyword}' 的消息喵~"
-                
-                await self.send_reply(user_id, search_text, group_id)
+            elif cmd == '/voices':
+                # 仅主人可用
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    return
+                try:
+                    chat_type = 1 if group_id else 0
+                    gid = int(group_id) if group_id else 0
+                    text = http_api.get_ai_characters(group_id=gid, chat_type=chat_type)
+                    await self.send_reply(user_id, text or '（空响应）', group_id)
+                except Exception as e:
+                    logger.error(f"获取AI音色失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, "❌ 获取AI音色失败，请稍后再试", group_id)
+
+            elif cmd == '/replymode':
+                # 仅主人可切换回复模式：text/voice
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    return
+                mode = parts[1].lower() if len(parts) > 1 else ''
+                if mode not in ['text', 'voice']:
+                    await self.send_reply(user_id, "用法：/replymode text|voice", group_id)
+                    return
+                self.reply_mode = mode
+                await self.send_reply(user_id, f"✅ 已切换回复模式为：{mode}", group_id)
+
+            
                 
             elif cmd == '/new':
                 new_session_id = self.session_manager.switch_session(user_id, group_id)
@@ -1320,9 +1366,6 @@ class WebSocketAPI:
         # 记录撤回行为到数据库
         self.db.record_recall_action(user_id, group_id, 'group', operator_id, message_id, original_content)
         
-        # 如果是自己撤回的消息，不处理
-        if str(user_id) == '1529182157':
-            return
         
         # 只记录到数据库，不发送任何警告或提醒
         logger.info(f"已记录撤回行为: 用户 {user_id} 在群组 {group_id} 撤回了消息 {message_id}")
@@ -1369,8 +1412,6 @@ class WebSocketAPI:
                     logger.debug("私聊戳一戳暂不支持自动回复")
         except Exception as e:
             logger.error(f"处理戳一戳时出错: {e}", exc_info=True)
-    
-    
     
     
     def _extract_at_users_from_message(self, data: dict) -> List[str]:
@@ -1693,7 +1734,7 @@ class WebSocketAPI:
     async def handle_persona_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理AI人格命令"""
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/persona list/switch/current/smart", group_id)
+            await self.send_reply(user_id, "使用方法：/persona list/switch/current/character", group_id)
             return
         
         action = parts[1].lower()
@@ -1720,10 +1761,20 @@ class WebSocketAPI:
         elif action == 'current':
             current_persona = self.model_api.get_current_persona()
             await self.send_reply(user_id, f"当前AI人格：{current_persona}", group_id)
-            
-            
+
+        elif action == 'character':
+            # 仅主人可查看/切换AI语音音色
+            if not self.check_permission(user_id, 'master'):
+                await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                return
+            if len(parts) < 3:
+                await self.send_reply(user_id, f"当前AI语音音色：{self.voice_character}\n用法：/persona character <音色名>", group_id)
+                return
+            self.voice_character = ' '.join(parts[2:])
+            await self.send_reply(user_id, f"✅ 已切换AI语音音色为：{self.voice_character}", group_id)
+
         else:
-            await self.send_reply(user_id, "未知操作，使用 list/switch/current", group_id)
+            await self.send_reply(user_id, "未知操作，使用 list/switch/current/character", group_id)
     
     async def handle_help_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理帮助命令（所有用户包括管理员都可以使用）"""
@@ -1795,7 +1846,6 @@ class WebSocketAPI:
 /clear                   # 清除当前会话
 /sessions                # 查看会话列表
 /stats                   # 查看会话统计
-/search <关键词>         # 搜索历史消息
 /new                     # 创建新会话
 
 💡 这些命令帮助您管理对话历史"""
@@ -1831,13 +1881,15 @@ class WebSocketAPI:
 严重程度：warning（警告）/mute（静音）/block（屏蔽）"""
                 
             elif category == 'persona':
-                help_text = """🤖 AI人格命令：
+                help_text = """🤖 AI人格与语音角色命令（仅主人）：
 
-/persona list                    # 查看可用人格
-/persona switch <人格名>         # 切换AI人格
-/persona current                 # 查看当前人格
+/persona list                     # 查看可用人格
+/persona switch <人格名>          # 切换AI人格
+/persona current                  # 查看当前人格
+/persona character <音色名>       # 切换AI语音音色
+（无参数）/persona character      # 显示当前AI语音音色
 
-💡 可用人格：猫娘、专业助手、御姐、柯南"""
+💡 示例：/persona switch 专业助手；/persona character 傲娇少女"""
                 
             elif category == 'data':
                 help_text = """📊 数据查询命令：
@@ -1965,7 +2017,7 @@ class WebSocketAPI:
 
 👤 普通用户 - 无管理权限
   - 只能使用会话管理命令
-  - /clear, /sessions, /stats, /search, /new
+  - /clear, /sessions, /stats, /new
 
 💡 权限说明：
 - 主人账号由配置文件中的 MASTER_USER_ID 指定
@@ -1997,13 +2049,14 @@ class WebSocketAPI:
                     help_text = """📋 所有命令列表：
 
 🐱 会话管理：
-/clear, /sessions, /stats, /search <关键词>, /new
+/clear, /sessions, /stats, /new
 
 🛡️ 内容过滤：
 /blacklist add/remove/list/check, /word add/remove/list, /violations, /recalls, /filter stats
 
 🤖 AI人格：
 /persona list/switch/current
++/persona character <音色名>
 
 ⚡ 触发词管理：
 /trigger add/remove/list/config/info
@@ -2034,7 +2087,7 @@ class WebSocketAPI:
                     help_text = """📋 管理员可用命令列表：
 
 🐱 会话管理：
-/clear, /sessions, /stats, /search <关键词>, /new
+/clear, /sessions, /stats, /new
 
 🛡️ 内容过滤（管理员权限）：
 /blacklist add/remove/list/check, /word add/remove/list
@@ -2059,7 +2112,7 @@ class WebSocketAPI:
                     help_text = """📋 所有用户可用命令列表：
 
 🐱 会话管理：
-/clear, /sessions, /stats, /search <关键词>, /new
+/clear, /sessions, /stats, /new
 
 🎨 绘图：
 /draw <提示词>

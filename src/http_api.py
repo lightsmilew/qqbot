@@ -157,3 +157,45 @@ def group_poke(group_id, user_id):
     except Exception as e:
         logger.error(f"发送戳一戳失败: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
+
+def get_ai_characters(group_id: int = 0, chat_type: int = 0) -> str:
+    """调用 HTTP 服务获取 AI 音色/角色列表，返回原始文本。"""
+    url = f"{BASE_URL}/get_ai_characters"
+    payload = json.dumps({
+        "group_id": group_id,
+        "chat_type": chat_type
+    })
+    headers = {
+        'Content-Type': 'application/json'
+    }
+    try:
+        response = requests.request("POST", url, headers=headers, data=payload, timeout=15)
+        try:
+            return response.text or ''
+        finally:
+            response.close()
+    except Exception as e:
+        logger.error(f"获取AI音色失败: {e}", exc_info=True)
+        return ''
+
+def send_group_ai_record(group_id: int, character: str, text: str) -> str:
+    """发送群AI语音。
+    请求体: {"group_id": <int>, "character": <str>, "text": <str>}
+    返回原始文本由上层处理。
+    """
+    url = f"{BASE_URL}/send_group_ai_record"
+    payload = json.dumps({
+        "group_id": group_id,
+        "character": character,
+        "text": text
+    })
+    headers = { 'Content-Type': 'application/json' }
+    try:
+        response = requests.request("POST", url, headers=headers, data=payload, timeout=30)
+        try:
+            return response.text or ''
+        finally:
+            response.close()
+    except Exception as e:
+        logger.error(f"发送AI语音失败: {e}", exc_info=True)
+        return ''
