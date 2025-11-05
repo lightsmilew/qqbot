@@ -5,6 +5,7 @@ import sys
 import os
 import asyncio
 import random
+import base64
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import model_api as model_api
@@ -436,7 +437,7 @@ class WebSocketAPI:
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
             
             # 发送回复（统一封装）
-            await self.send_reply(user_id, reply_content, None)
+            await self.send_reply(user_id, reply_content, None, add_sticker=True)
             
         except Exception as e:
             logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
@@ -721,7 +722,8 @@ class WebSocketAPI:
                 await self.send_reply(
                     sender.get('user_id'),
                     group_id=group_id,
-                    segments=reply_message
+                    segments=reply_message,
+                    add_sticker=True
                 )
                 
             except Exception as e:
@@ -964,17 +966,20 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "❌ 打赏图片文件不存在，请联系管理员喵~", group_id)
                     return
                 
-                # 直接使用绝对路径（与当前实现兼容）
-                if os.name == 'nt':
-                    file_value = image_path.replace('\\', '/')
-                else:
-                    file_value = image_path
+                # 使用 base64 协议发送图片
+                try:
+                    with open(image_path, 'rb') as f:
+                        b64 = base64.b64encode(f.read()).decode('ascii')
+                    file_value = f"base64://{b64}"
+                except Exception as e:
+                    logger.error(f"读取打赏图片失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, "❌ 打赏图片读取失败，请稍后再试喵~", group_id)
+                    return
                 
                 msg_payload = [
                     {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
                     {"type": "text", "data": {"text": "\n💝 感谢打赏喵~"}}
                 ]
-                print(msg_payload)
                 await self.send_reply(user_id, group_id=group_id, segments=msg_payload)
 
             elif cmd == '/draw':
@@ -1193,7 +1198,7 @@ class WebSocketAPI:
             logger.error(f"撤回消息失败: {e}", exc_info=True)
     
     async def send_reply(self, user_id: str, message: str = "", group_id: str = None,
-                         segments: list = None):
+                         segments: list = None, add_sticker: bool = False):
         """发送回复消息（不附加表情包）"""
 
         # 如果提供了自定义段，直接发送，并按需单独附加表情包
@@ -1209,8 +1214,9 @@ class WebSocketAPI:
                     "params": {"user_id": user_id, "message": segments}
                 }
             await self.send(payload)
-            # 发送随机贴纸
-            await self._send_random_sticker(user_id=user_id, group_id=group_id)
+            # 仅在允许时随机发送贴纸
+            if add_sticker:
+                await self._send_random_sticker(user_id=user_id, group_id=group_id)
             return
 
         if group_id:
@@ -1230,6 +1236,8 @@ class WebSocketAPI:
                 }
             }
             await self.send(text_reply)
+            if add_sticker:
+                await self._send_random_sticker(user_id=user_id, group_id=group_id)
         else:
             # 私聊回复：第一条发送文字，表情包单独发送第二条
             text_reply = {
@@ -1240,6 +1248,8 @@ class WebSocketAPI:
                 }
             }
             await self.send(text_reply)
+            if add_sticker:
+                await self._send_random_sticker(user_id=user_id, group_id=group_id)
 
     async def _send_random_sticker(self, user_id: str, group_id: str = None):
         """从 stickers 目录随机选取一张表情包，单独发送一条图片消息。"""
@@ -1259,11 +1269,10 @@ class WebSocketAPI:
                 return
             pick = random.choice(files)
             file_path = os.path.join(base_dir, pick)
-            # 直接使用绝对路径
-            if os.name == 'nt':
-                file_value = file_path.replace('\\', '/')
-            else:
-                file_value = file_path
+            # 将图片编码为 base64:// 发送
+            with open(file_path, 'rb') as f:
+                b64 = base64.b64encode(f.read()).decode('ascii')
+            file_value = f"base64://{b64}"
             img_segment = [{"type": "image", "data": {"file": file_value, "summary": "[表情]"}}]
             if group_id:
                 payload = {
@@ -1275,7 +1284,6 @@ class WebSocketAPI:
                     "action": "send_private_msg",
                     "params": {"user_id": user_id, "message": img_segment}
                 }
-            logger.info(f"发送随机贴纸: {payload}")
             await self.send(payload)
         except Exception as e:
             logger.debug(f"发送随机贴纸失败: {e}")
