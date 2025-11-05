@@ -23,7 +23,7 @@ DEFAULT_BOT_CARD = "小喵"  # 默认群名片
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
 # 人格配置
-AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南"]  # 可用人格列表
+AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]  # 可用人格列表
 DEFAULT_PERSONA = "猫娘"  # 默认人格
 
 # 数据库配置

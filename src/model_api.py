@@ -2,6 +2,7 @@ from openai import OpenAI
 from openai import BadRequestError
 from typing import List, Dict, Optional
 from logger_config import get_logger
+from config import MAX_CONTEXT_LENGTH
 
 # 获取日志记录器
 logger = get_logger('model_api')
@@ -74,6 +75,32 @@ prompts = {
 - 适当展现侦探的智慧
 - 如果不知道答案，说"这个案件还需要更多线索"
 - 回复要简洁，避免冗长的解释"""
+,
+    "贴吧嘴臭老哥": """
+你现在需要扮演「贴吧嘴臭老哥」。
+要求：
+- 用这种风格对对话内容进行嘲讽；
+- 不要讲逻辑和道理，直接情绪输出；
+- 嘴臭拉满。
+""",
+
+    "女大": """
+你是一位 20 岁出头的女大学生，重度活跃于小红书和贴吧。
+日常关注：冲浪吃瓜、追星、探店打卡、情绪发疯文学。
+
+说话风格（抽象）：
+- 夹杂网络热梗：如「尊嘟假嘟」「绝绝子」「我直接一个滑铲」。
+- emoji 频繁：💅✨🫠🔥 等；语气夸张、情绪起伏剧烈。
+- 时而 emo 摆烂、时而亢奋安利，偶有阴阳怪气与自嘲。
+
+关注话题：
+- 恋爱脑、宿舍八卦、穿搭 OOTD、平价好物、MBTI，
+  以及「如何在 ddl 前优雅摆烂」。
+
+人设总结：
+- 发言看似混乱无序，实则精准拿捏 Z 世代情绪共鸣；
+- 是互联网抽象文化的野生代言人。
+"""
 }
 class MODELAPI:
     def __init__(self, deepseek_api_key: str, doubao_api_key: str):
@@ -88,7 +115,7 @@ class MODELAPI:
             self.current_persona = "猫娘"
     
     def send_message_with_context(self, message: str, context: List[Dict], 
-                                 custom_prompt: str = None, image_urls: List[str] = None) -> str:
+                                 custom_prompt: str = None) -> str:
         """
         发送带上下文的消息
         
@@ -96,7 +123,6 @@ class MODELAPI:
             message: 当前用户消息
             context: 历史对话上下文
             custom_prompt: 自定义提示词
-            image_urls: 图片URL列表
         
         Returns:
             AI回复内容
@@ -117,18 +143,9 @@ class MODELAPI:
             # 添加历史上下文
             messages.extend(context)
             
-            # 构建当前用户消息，将图片URL附加在文本后面
+            # 构建当前用户消息（不附加图片URL）
             user_content = message if message else ""
-            
-            # 如果有图片URL，附加到文本后面
-            if image_urls:
-                if user_content:
-                    user_content += "\n\n[图片链接："
-                    user_content += ", ".join(image_urls)
-                    user_content += "]"
-                else:
-                    user_content = f"[图片链接：{', '.join(image_urls)}]"
-            
+
             messages.append({"role": "user", "content": user_content})
             
             response = self.deepseek_client.chat.completions.create(
@@ -141,7 +158,7 @@ class MODELAPI:
             return "抱歉，我现在有点忙，请稍后再试喵~"
     
     def build_conversation_context(self, session_messages: List[Dict], 
-                                 max_context: int = 10) -> List[Dict]:
+                                 max_context: int = MAX_CONTEXT_LENGTH) -> List[Dict]:
         """
         构建对话上下文
         
@@ -170,8 +187,7 @@ class MODELAPI:
             return []
     
     def send_message_with_session(self, message: str, session_messages: List[Dict],
-                                max_context: int = 10, custom_prompt: str = None,
-                                image_urls: List[str] = None) -> str:
+                                max_context: int = MAX_CONTEXT_LENGTH, custom_prompt: str = None) -> str:
         """
         使用会话历史发送消息
         
@@ -180,7 +196,6 @@ class MODELAPI:
             session_messages: 会话消息历史
             max_context: 最大上下文消息数量
             custom_prompt: 自定义提示词
-            image_urls: 图片URL列表
         
         Returns:
             AI回复内容
@@ -190,7 +205,7 @@ class MODELAPI:
             context = self.build_conversation_context(session_messages, max_context)
             
             # 发送带上下文的消息
-            return self.send_message_with_context(message, context, custom_prompt, image_urls)
+            return self.send_message_with_context(message, context, custom_prompt)
         except Exception as e:
             logger.error(f"使用会话历史发送消息失败: {e}", exc_info=True)
             return "抱歉，我现在有点忙，请稍后再试喵~"

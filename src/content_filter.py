@@ -19,7 +19,17 @@ class ContentFilter:
             self.db = DatabaseManager(db_path)
     
     def check_user_blacklist(self, user_id: str, group_id: str = None) -> bool:
-        """检查用户是否在黑名单中"""
+        """
+        检查用户是否在黑名单中
+        先检查全局黑名单，再检查群聊黑名单（如果提供了 group_id）
+        
+        Args:
+            user_id: 用户ID
+            group_id: 群聊ID（可选，如果提供则也会检查群聊黑名单）
+        
+        Returns:
+            bool: 如果用户在全局黑名单或群聊黑名单中返回True
+        """
         return self.db.is_blacklisted(user_id, group_id)
     
     def check_banned_words(self, content: str) -> List[Dict]:
@@ -47,14 +57,30 @@ class ContentFilter:
             'action': 'pass'
         }
         
-        # 检查黑名单
+        # 检查黑名单（先检查全局，再检查群聊）
         if self.check_user_blacklist(user_id, group_id):
-            result.update({
-                'allowed': False,
-                'reason': '用户已被加入黑名单',
-                'severity': 'block',
-                'action': 'ignore'
-            })
+            # 先检查是否为全局黑名单
+            if self.db.is_globally_blacklisted(user_id):
+                result.update({
+                    'allowed': False,
+                    'reason': '用户已被加入全局黑名单',
+                    'severity': 'block',
+                    'action': 'ignore'
+                })
+            elif group_id and self.db.is_group_blacklisted(user_id, group_id):
+                result.update({
+                    'allowed': False,
+                    'reason': '用户已被加入当前群聊黑名单',
+                    'severity': 'block',
+                    'action': 'ignore'
+                })
+            else:
+                result.update({
+                    'allowed': False,
+                    'reason': '用户已被加入黑名单',
+                    'severity': 'block',
+                    'action': 'ignore'
+                })
             return result
         
         # 检查违禁词

@@ -41,6 +41,8 @@ class WebSocketAPI:
         self._message_queue = asyncio.Queue()  # 消息通知队列
         self._listen_task = None  # 监听任务
         self._message_handler = None  # 消息处理回调
+        # 机器人自我禁言状态：开启后仅响应解禁命令
+        self.self_muted = False
         self._initialize_all_group_cards()
         logger.info("✅ WebSocketAPI 初始化完成")
     
@@ -265,6 +267,12 @@ class WebSocketAPI:
                 return
         sender = data.get('sender', {})
         user_id = data.get('user_id')
+        
+        # 检查黑名单（黑名单用户禁用所有功能）
+        if self.check_blacklist(str(user_id), None):
+            logger.info(f"黑名单用户 {user_id} 尝试使用功能，已拒绝")
+            return  # 直接返回，不处理任何功能
+        
         nickname = sender.get('nickname') or str(sender.get('user_id', ''))
         content = ''
         image_urls = []
@@ -306,6 +314,13 @@ class WebSocketAPI:
             display_content += " [图片]"
         logger.info(f"[私聊] {nickname}：{display_content}")
         
+        # 自我禁言：除了解禁命令外全部忽略
+        if getattr(self, 'self_muted', False):
+            text = (content or '').strip()
+            allow_cmds = ['/botmute']
+            if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
+                return
+
         # 记录消息内容和ID
         message_id = data.get('message_id')
         if message_id and content:
@@ -427,6 +442,15 @@ class WebSocketAPI:
             await self.send_reply(user_id, "抱歉，我现在有点忙，请稍后再试喵~", None)
     async def handle_group_message(self,data):
         # 使用新的触发词配置系统
+        sender = data.get('sender', {})
+        user_id = sender.get('user_id')
+        group_id = data.get('group_id')
+        
+        # 检查黑名单（黑名单用户禁用所有功能）
+        if self.check_blacklist(str(user_id), str(group_id)):
+            logger.info(f"黑名单用户 {user_id} 在群 {group_id} 尝试使用功能，已拒绝")
+            return  # 直接返回，不处理任何功能
+        
         self_id = data.get('self_id')
         content = ''
         image_urls = []
@@ -486,6 +510,13 @@ class WebSocketAPI:
             display_content = f"[回复:{replied_message_id}] {display_content}"
         logger.info(f"[群聊][{group_name}({group_id})] {nickname}：{display_content}")
         
+        # 自我禁言：除了解禁命令外全部忽略
+        if getattr(self, 'self_muted', False):
+            text = (content or '').strip()
+            allow_cmds = ['/botmute']
+            if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
+                return
+
         # 缓存消息内容到数据库
         message_id = data.get('message_id')
         if message_id:
@@ -733,15 +764,57 @@ class WebSocketAPI:
         # 其他权限默认拒绝
         return False
     
+    def check_blacklist(self, user_id: str, group_id: str = None) -> bool:
+        """
+        检查用户是否在黑名单中
+        先检查全局黑名单，再检查群聊黑名单（如果提供了 group_id）
+        
+        Args:
+            user_id: 用户ID
+            group_id: 群聊ID（可选，如果提供则也会检查群聊黑名单）
+        
+        Returns:
+            bool: 如果用户在全局黑名单或群聊黑名单中返回True，否则返回False
+        """
+        return self.content_filter.check_user_blacklist(str(user_id), str(group_id) if group_id else None)
+    
     async def handle_session_command(self, user_id: str, command: str, nickname: str, group_id: str = None, data: dict = None):
         """处理会话管理命令"""
+        # 检查黑名单（黑名单用户禁用所有功能）
+        if self.check_blacklist(str(user_id), str(group_id) if group_id else None):
+            logger.info(f"黑名单用户 {user_id} 尝试使用命令，已拒绝")
+            await self.send_reply(user_id, "❌ 您已被加入黑名单，无法使用此功能", group_id)
+            return
+        
         try:
             parts = command.split()
             cmd = parts[0].lower()
+
+            # 自我禁言状态下，仅允许处理解禁命令
+            if getattr(self, 'self_muted', False) and cmd not in ['/botmute']:
+                return
             
             if cmd == '/help':
                 await self.handle_help_command(user_id, parts, group_id)
                 
+            elif cmd in ['/botmute']:
+                # 仅主人可控制自我禁言
+                if str(user_id) != str(self.master_user_id):
+                    return
+                # /botmute on|off
+                mode = parts[1].lower() if len(parts) > 1 else ''
+                turn_on = mode == 'on'
+                turn_off = mode == 'off'
+                if not (turn_on or turn_off):
+                    await self.send_reply(user_id, "用法：/botmute on|off", group_id)
+                    return
+                if turn_on:
+                    self.self_muted = True
+                    await self.send_reply(user_id, "🔇 已开启自我禁言：除了解禁命令外不再响应", group_id)
+                else:
+                    self.self_muted = False
+                    await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
+
             elif cmd == '/clear':
                 try:
                     if group_id and self.enable_group_conversation:
@@ -823,8 +896,24 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "❌ 总结失败，请稍后再试喵~", group_id)
             
             elif cmd in ['/donate', '/打赏']:
-                # 固定回发指定图片文件ID，并附加感谢文本；使用封装的发送
-                file_value = "13EA629276EB11A1F6795F5B6C045138.jpg"
+                # 使用本地图片文件发送打赏二维码，并附加感谢文本
+                # 获取图片文件的绝对路径
+                current_dir = os.path.dirname(os.path.abspath(__file__))
+                image_path = os.path.join(current_dir, "images", "WeChatPay.jpg")
+                
+                # 检查文件是否存在
+                if not os.path.exists(image_path):
+                    logger.error(f"打赏图片文件不存在: {image_path}")
+                    await self.send_reply(user_id, "❌ 打赏图片文件不存在，请联系管理员喵~", group_id)
+                    return
+                
+                # 使用绝对路径发送本地图片（OneBot 支持直接使用绝对路径）
+                # Windows 系统需要将反斜杠转换为正斜杠
+                if os.name == 'nt':
+                    file_value = image_path.replace('\\', '/')
+                else:
+                    file_value = image_path
+                
                 msg_payload = [
                     {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
                     {"type": "text", "data": {"text": "\n💝 感谢打赏喵~"}}
@@ -1187,9 +1276,25 @@ class WebSocketAPI:
         return at_users
     
     async def handle_blacklist_command(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
-        """处理黑名单命令"""
+        """处理黑名单命令（支持全局和群聊两种模式）"""
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/blacklist add/remove/list/check <用户ID或@用户> [原因]\n示例：/blacklist add 123456 发布广告\n示例：/blacklist add @用户 发布广告", group_id)
+            help_text = """使用方法：/blacklist add/remove/list/check [global/group] <用户ID或@用户> [原因]
+
+模式说明：
+- global（全局）：默认模式，在所有群聊和私聊中禁用
+- group（群聊）：仅在当前群聊中禁用（群聊中可用）
+
+示例：
+/blacklist add 123456 发布广告              # 添加到全局黑名单
+/blacklist add global 123456 发布广告       # 添加到全局黑名单
+/blacklist add group 123456 发布广告       # 添加到当前群聊黑名单
+/blacklist add @用户 发布广告              # 添加到全局黑名单（@用户）
+/blacklist remove 123456                   # 从全局黑名单移除
+/blacklist remove group 123456             # 从当前群聊黑名单移除
+/blacklist list                            # 查看全局黑名单
+/blacklist list group                      # 查看当前群聊黑名单
+/blacklist check 123456                    # 检查用户黑名单状态"""
+            await self.send_reply(user_id, help_text, group_id)
             return
         
         action = parts[1].lower()
@@ -1197,40 +1302,75 @@ class WebSocketAPI:
         if action == 'add':
             target_user = None
             reason = "管理员添加"
+            is_global = True  # 默认为全局黑名单
+            mode_index = 2  # 模式参数的位置
+            
+            # 检查是否有模式参数（global/group）
+            if len(parts) > 2:
+                mode_param = parts[2].lower()
+                if mode_param in ['global', 'group', 'local']:
+                    is_global = (mode_param == 'global')
+                    mode_index = 3  # 如果有模式参数，用户ID从第3个位置开始
             
             # 尝试从@消息中提取用户ID
             if data:
                 at_users = self._extract_at_users_from_message(data)
                 if at_users:
                     target_user = at_users[0]  # 使用第一个@的用户
-                    # 如果有额外参数，作为原因
-                    if len(parts) > 2:
-                        reason = ' '.join(parts[2:])
+                    # 如果有额外参数，作为原因（跳过模式参数）
+                    if len(parts) > mode_index:
+                        reason = ' '.join(parts[mode_index:])
             
             # 如果没有从@中获取到，从命令参数中获取
             if not target_user:
-                if len(parts) < 3:
-                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/blacklist add 123456 [原因]\n示例：/blacklist add @用户 [原因]", group_id)
+                if len(parts) < mode_index + 1:
+                    mode_text = "全局" if is_global else "群聊"
+                    await self.send_reply(user_id, f"请提供用户ID或@用户\n示例：/blacklist add {'global ' if is_global else 'group '}123456 [原因]\n示例：/blacklist add {'global ' if is_global else 'group '}@用户 [原因]", group_id)
                     return
                 
-                target_user = parts[2]
-                reason = ' '.join(parts[3:]) if len(parts) > 3 else "管理员添加"
+                target_user = parts[mode_index]
+                reason = ' '.join(parts[mode_index + 1:]) if len(parts) > mode_index + 1 else "管理员添加"
             
-            # 检查用户是否已经在黑名单中
-            if self.content_filter.check_user_blacklist(target_user, group_id):
-                await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在黑名单中", group_id)
+            # 确定目标群聊ID
+            target_group_id = None if is_global else group_id
+            
+            # 检查是否在群聊中使用群聊模式
+            if not is_global and not group_id:
+                await self.send_reply(user_id, "❌ 群聊黑名单模式只能在群聊中使用", group_id)
                 return
             
+            # 检查用户是否已经在对应类型的黑名单中
+            if is_global:
+                if self.content_filter.db.is_globally_blacklisted(target_user):
+                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在全局黑名单中", group_id)
+                    return
+            else:
+                if self.content_filter.db.is_group_blacklisted(target_user, target_group_id):
+                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在当前群聊黑名单中", group_id)
+                    return
+            
             try:
-                self.content_filter.add_to_blacklist(target_user, group_id, reason, str(user_id))
-                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 添加到黑名单\n原因：{reason}", group_id)
-                logger.info(f"用户 {user_id} 将用户 {target_user} 添加到黑名单，原因：{reason}")
+                # 添加到对应类型的黑名单
+                self.content_filter.add_to_blacklist(target_user, target_group_id, reason, str(user_id))
+                mode_text = "全局" if is_global else "当前群聊"
+                scope_text = "所有群聊和私聊" if is_global else f"群聊 {group_id}"
+                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 添加到{mode_text}黑名单\n原因：{reason}\n注意：该用户将在{scope_text}中禁用所有功能", group_id)
+                logger.info(f"用户 {user_id} 将用户 {target_user} 添加到{mode_text}黑名单，原因：{reason}")
             except Exception as e:
                 logger.error(f"添加黑名单失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 添加黑名单失败：{e}", group_id)
             
         elif action == 'remove':
             target_user = None
+            is_global = True  # 默认为全局黑名单
+            mode_index = 2  # 模式参数的位置
+            
+            # 检查是否有模式参数（global/group）
+            if len(parts) > 2:
+                mode_param = parts[2].lower()
+                if mode_param in ['global', 'group', 'local']:
+                    is_global = (mode_param == 'global')
+                    mode_index = 3  # 如果有模式参数，用户ID从第3个位置开始
             
             # 尝试从@消息中提取用户ID
             if data:
@@ -1240,30 +1380,63 @@ class WebSocketAPI:
             
             # 如果没有从@中获取到，从命令参数中获取
             if not target_user:
-                if len(parts) < 3:
-                    await self.send_reply(user_id, "请提供用户ID或@用户\n示例：/blacklist remove 123456\n示例：/blacklist remove @用户", group_id)
+                if len(parts) < mode_index + 1:
+                    await self.send_reply(user_id, f"请提供用户ID或@用户\n示例：/blacklist remove {'global ' if is_global else 'group '}123456\n示例：/blacklist remove {'global ' if is_global else 'group '}@用户", group_id)
                     return
                 
-                target_user = parts[2]
+                target_user = parts[mode_index]
             
-            # 检查用户是否在黑名单中
-            if not self.content_filter.check_user_blacklist(target_user, group_id):
-                await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在黑名单中", group_id)
+            # 确定目标群聊ID
+            target_group_id = None if is_global else group_id
+            
+            # 检查是否在群聊中使用群聊模式
+            if not is_global and not group_id:
+                await self.send_reply(user_id, "❌ 群聊黑名单模式只能在群聊中使用", group_id)
                 return
             
+            # 检查用户是否在对应类型的黑名单中
+            if is_global:
+                if not self.content_filter.db.is_globally_blacklisted(target_user):
+                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在全局黑名单中", group_id)
+                    return
+            else:
+                if not self.content_filter.db.is_group_blacklisted(target_user, target_group_id):
+                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在当前群聊黑名单中", group_id)
+                    return
+            
             try:
-                self.content_filter.remove_from_blacklist(target_user, group_id)
-                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 从黑名单移除", group_id)
-                logger.info(f"用户 {user_id} 将用户 {target_user} 从黑名单移除")
+                # 从对应类型的黑名单移除
+                self.content_filter.remove_from_blacklist(target_user, target_group_id)
+                mode_text = "全局" if is_global else "当前群聊"
+                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 从{mode_text}黑名单移除", group_id)
+                logger.info(f"用户 {user_id} 将用户 {target_user} 从{mode_text}黑名单移除")
             except Exception as e:
                 logger.error(f"移除黑名单失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 移除黑名单失败：{e}", group_id)
             
         elif action == 'list':
             try:
-                blacklist = self.content_filter.get_blacklist(group_id)
+                # 检查是否有模式参数
+                is_global = True
+                if len(parts) > 2:
+                    mode_param = parts[2].lower()
+                    if mode_param == 'group' or mode_param == 'local':
+                        is_global = False
+                
+                # 确定目标群聊ID
+                target_group_id = None if is_global else group_id
+                
+                # 检查是否在群聊中使用群聊模式
+                if not is_global and not group_id:
+                    await self.send_reply(user_id, "❌ 群聊黑名单模式只能在群聊中使用", group_id)
+                    return
+                
+                # 获取对应类型的黑名单列表
+                blacklist = self.content_filter.get_blacklist(target_group_id)
+                mode_text = "全局" if is_global else f"群聊 {group_id}"
+                
                 if blacklist:
-                    blacklist_text = f"🚫 黑名单用户列表（共{len(blacklist)}人）：\n"
+                    blacklist_text = f"🚫 {mode_text}黑名单用户列表（共{len(blacklist)}人）：\n"
                     for i, user in enumerate(blacklist[:15], 1):  # 最多显示15个
                         blacklist_text += f"{i}. 用户ID: {user['user_id']}\n"
                         blacklist_text += f"   原因: {user['reason']}\n"
@@ -1276,7 +1449,7 @@ class WebSocketAPI:
                     if len(blacklist) > 15:
                         blacklist_text += f"... 还有 {len(blacklist) - 15} 个用户未显示"
                 else:
-                    blacklist_text = "📋 黑名单为空喵~"
+                    blacklist_text = f"📋 {mode_text}黑名单为空喵~"
                 
                 await self.send_reply(user_id, blacklist_text, group_id)
             except Exception as e:
@@ -1301,23 +1474,47 @@ class WebSocketAPI:
                 target_user = parts[2]
             
             try:
-                is_blacklisted = self.content_filter.check_user_blacklist(target_user, group_id)
-                if is_blacklisted:
-                    # 获取用户的详细信息
-                    blacklist = self.content_filter.get_blacklist(group_id)
-                    user_info = next((u for u in blacklist if u['user_id'] == target_user), None)
-                    if user_info:
-                        check_text = f"🔍 用户 {target_user} 状态：\n"
-                        check_text += f"✅ 在黑名单中\n"
-                        check_text += f"原因: {user_info.get('reason', '未设置')}\n"
-                        if user_info.get('added_by'):
-                            check_text += f"添加者: {user_info['added_by']}\n"
-                        if user_info.get('created_at'):
-                            check_text += f"时间: {user_info['created_at']}"
+                check_text = f"🔍 用户 {target_user} 黑名单状态：\n\n"
+                
+                # 检查全局黑名单
+                is_global_blacklisted = self.content_filter.db.is_globally_blacklisted(target_user)
+                if is_global_blacklisted:
+                    global_blacklist = self.content_filter.get_blacklist(None)
+                    global_info = next((u for u in global_blacklist if u['user_id'] == target_user), None)
+                    if global_info:
+                        check_text += "⚠️ 全局黑名单：是\n"
+                        check_text += f"   原因: {global_info.get('reason', '未设置')}\n"
+                        if global_info.get('added_by'):
+                            check_text += f"   添加者: {global_info['added_by']}\n"
+                        if global_info.get('created_at'):
+                            check_text += f"   时间: {global_info['created_at']}\n"
                     else:
-                        check_text = f"✅ 用户 {target_user} 在黑名单中"
+                        check_text += "⚠️ 全局黑名单：是\n"
                 else:
-                    check_text = f"✅ 用户 {target_user} 不在黑名单中"
+                    check_text += "✅ 全局黑名单：否\n"
+                
+                # 检查群聊黑名单（如果提供了群聊ID）
+                if group_id:
+                    check_text += "\n"
+                    is_group_blacklisted = self.content_filter.db.is_group_blacklisted(target_user, group_id)
+                    if is_group_blacklisted:
+                        group_blacklist = self.content_filter.get_blacklist(group_id)
+                        group_info = next((u for u in group_blacklist if u['user_id'] == target_user), None)
+                        if group_info:
+                            check_text += f"⚠️ 群聊 {group_id} 黑名单：是\n"
+                            check_text += f"   原因: {group_info.get('reason', '未设置')}\n"
+                            if group_info.get('added_by'):
+                                check_text += f"   添加者: {group_info['added_by']}\n"
+                            if group_info.get('created_at'):
+                                check_text += f"   时间: {group_info['created_at']}\n"
+                        else:
+                            check_text += f"⚠️ 群聊 {group_id} 黑名单：是\n"
+                    else:
+                        check_text += f"✅ 群聊 {group_id} 黑名单：否\n"
+                
+                # 总结
+                is_blacklisted = self.content_filter.check_user_blacklist(target_user, group_id)
+                check_text += f"\n📊 综合状态: {'⚠️ 在黑名单中' if is_blacklisted else '✅ 不在黑名单中'}"
                 
                 await self.send_reply(user_id, check_text, group_id)
             except Exception as e:
@@ -1491,24 +1688,32 @@ class WebSocketAPI:
             elif category == 'filter':
                 help_text = """🛡️ 内容过滤命令：
 
-黑名单管理：
-/blacklist add <用户ID或@用户> [原因]    # 添加用户到黑名单
-/blacklist remove <用户ID或@用户>        # 从黑名单移除用户
-/blacklist list                          # 查看黑名单列表
-/blacklist check <用户ID或@用户>         # 检查用户是否在黑名单
+黑名单管理（支持全局和群聊两种模式）：
+/blacklist add [global/group] <用户ID或@用户> [原因]
+/blacklist remove [global/group] <用户ID或@用户>
+/blacklist list [global/group]
+/blacklist check <用户ID或@用户>
+
+模式说明：
+- global（全局）：默认模式，在所有群聊和私聊中禁用
+- group（群聊）：仅在当前群聊中禁用（群聊中可用）
+
+示例：
+/blacklist add 123456 发布广告              # 添加到全局黑名单（默认）
+/blacklist add global 123456 发布广告       # 添加到全局黑名单
+/blacklist add group 123456 发布广告        # 添加到当前群聊黑名单
+/blacklist remove 123456                    # 从全局黑名单移除
+/blacklist remove group 123456              # 从当前群聊黑名单移除
+/blacklist list                             # 查看全局黑名单
+/blacklist list group                        # 查看当前群聊黑名单
 
 违禁词管理：
-/word add <违禁词> [类型] [严重程度]  # 添加违禁词
-/word remove <违禁词>              # 移除违禁词
-/word list                        # 查看违禁词列表
+/word add <违禁词> [类型] [严重程度]
+/word remove <违禁词>
+/word list
 
-💡 使用说明：
-- 支持通过@用户来操作，更方便快捷
-- 示例：/blacklist add @用户 发布广告
-- 示例：/blacklist remove @用户
-- 示例：/blacklist check @用户
-💡 类型：exact/contains/regex
-💡 严重程度：warning/mute/block"""
+类型：exact（精确）/contains（包含）/regex（正则）
+严重程度：warning（警告）/mute（静音）/block（屏蔽）"""
                 
             elif category == 'persona':
                 help_text = """🤖 AI人格命令：
@@ -1554,14 +1759,16 @@ class WebSocketAPI:
             elif category == 'donate':
                 help_text = """💝 打赏命令（所有用户可用）：
 
-/donate 或 /打赏            # 读取本条消息中的图片段，输出图片的 file 值，并致谢
+/donate 或 /打赏            # 发送打赏二维码图片并致谢
 
 说明：
-- 请在同一条消息中附带一张图片（如转账/收据截图）
-- 机器人会从图片消息段中读取 data.file，并回复感谢
+- 使用此命令后，机器人会发送打赏二维码图片
+- 无需附带任何参数或图片
+- 直接发送命令即可
 
 示例：
-/打赏（并附图）"""
+/donate
+/打赏"""
                 
             elif category == 'group':
                 help_text = """👥 群聊统一会话命令：
@@ -1657,6 +1864,10 @@ class WebSocketAPI:
 /mute <自己ID> <时长(秒)>         # 自己禁言（使用自己的用户ID）
 /mute <用户ID> [时长(秒)]         # 管理员禁言他人
 /unmute <用户ID>                  # 解除用户禁言
+\n
+🤖 机器人自我禁言（仅主人）：
+/botmute on   # 开启后仅响应解禁命令
+/botmute off  # 关闭自我禁言
 
 💡 使用说明：
 - 此命令仅在群聊中可用
@@ -1700,7 +1911,7 @@ class WebSocketAPI:
 /draw <提示词>
 
 💝 打赏：
-/donate /打赏（附图）
+/donate /打赏
 
 💡 使用 /help <分类> 查看详细说明"""
                 elif is_admin:
@@ -1725,7 +1936,7 @@ class WebSocketAPI:
 /draw <提示词>
 
 💝 打赏：
-/donate /打赏（附图）
+/donate /打赏
 
 💡 使用 /help <分类> 查看详细说明"""
                 else:
@@ -1738,7 +1949,7 @@ class WebSocketAPI:
 /draw <提示词>
 
 💝 打赏：
-/donate /打赏（附图）
+/donate /打赏
 
 💡 使用 /help <分类> 查看详细说明"""
                 
