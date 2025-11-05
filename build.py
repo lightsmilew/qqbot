@@ -23,6 +23,7 @@ class QQBotBuilder:
     def __init__(self):
         self.project_root = Path(__file__).parent
         self.src_dir = self.project_root / "src"
+        self.docs_dir = self.project_root / "docs"
         self.dist_dir = self.project_root / "dist"
         self.temp_dir = self.project_root / "temp_package"
         
@@ -55,6 +56,13 @@ class QQBotBuilder:
             exclude_files = ["*.pyc", "*.pyo", "*.pyd", ".DS_Store", "Thumbs.db", "*.log"]
             self.copy_tree_exclude(self.src_dir, self.temp_dir / "src", exclude_dirs, exclude_files)
             print("Copied src directory (excluded temp files and logs folder)")
+
+        # 复制docs目录（如存在）
+        if self.docs_dir.exists():
+            exclude_dirs_docs = ["__pycache__", ".pytest_cache", ".mypy_cache", ".coverage"]
+            exclude_files_docs = ["*.pyc", "*.pyo", "*.pyd", ".DS_Store", "Thumbs.db", "*.log"]
+            self.copy_tree_exclude(self.docs_dir, self.temp_dir / "docs", exclude_dirs_docs, exclude_files_docs)
+            print("Copied docs directory")
         
         # 复制requirements.txt
         req_file = self.project_root / "requirements.txt"
@@ -110,33 +118,58 @@ class QQBotBuilder:
         """创建启动脚本"""
         print("Creating startup scripts...")
         
-        # Windows批处理文件
+        # Windows批处理文件（包含虚拟环境创建与激活）
         bat_content = '''@echo off
-echo Starting QQ Bot...
+setlocal
+echo ======================================
+echo   QQBot - Startup (Windows)
+echo ======================================
 echo.
-echo Please ensure Python 3.7+ and dependencies are installed
-echo Run the following command to install dependencies:
-echo pip install -r requirements.txt
+echo Python 3.7+ is required.
+echo Creating/activating virtual environment in .venv ...
+
+REM Create venv if not exists
+if not exist .venv (
+    python -m venv .venv
+)
+
+REM Activate venv
+call .venv\Scripts\activate
+
+echo Installing dependencies...
+pip install -r requirements.txt
 echo.
-echo Press any key to continue...
-pause > nul
-python src/main.py
-pause
+echo Starting bot...
+python src\main.py
+
+endlocal
 '''
         with open(self.temp_dir / "start.bat", 'w', encoding='utf-8') as f:
             f.write(bat_content)
         print("Created start.bat")
         
-        # Linux/Mac shell脚本
+        # Linux/Mac shell脚本（包含虚拟环境创建与激活）
         shell_content = '''#!/bin/bash
-echo "Starting QQ Bot..."
+set -e
+echo "======================================"
+echo "  QQBot - Startup (Linux/Mac)"
+echo "======================================"
 echo ""
-echo "Please ensure Python 3.7+ and dependencies are installed"
-echo "Run the following command to install dependencies:"
-echo "pip3 install -r requirements.txt"
+echo "Python 3.7+ is required."
+echo "Creating/activating virtual environment in .venv ..."
+
+# Create venv if not exists
+if [ ! -d ".venv" ]; then
+  python3 -m venv .venv
+fi
+
+# Activate venv
+source .venv/bin/activate
+
+echo "Installing dependencies..."
+pip3 install -r requirements.txt
 echo ""
-echo "Press Enter to continue..."
-read
+echo "Starting bot..."
 python3 src/main.py
 '''
         with open(self.temp_dir / "start.sh", 'w', encoding='utf-8') as f:
@@ -151,42 +184,64 @@ python3 src/main.py
         """创建配置模板"""
         print("Creating configuration template...")
         
-        config_template = '''# QQ Bot Configuration File
-# Please modify the following configuration according to your actual situation
+        config_template = '''#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+# QQ Bot Configuration Template
+# 复制为 src/config.py 并根据实际环境修改
+"""
 
-# WebSocket connection configuration
-WEBSOCKET_URI = "ws://localhost:8080"
+# WebSocket 配置
+WEBSOCKET_URI = "ws://<your-websocket-host>:<port>"
 
-# DeepSeek API configuration
-DEEPSEEK_API_KEY = "your_api_key_here"
+# Http API 配置
+HTTP_URL = "http://<your-http-host>:<port>"
 
-# Master account configuration
-MASTER_USER_ID = "1529182157"
+# DeepSeek API 配置（必填）
+DEEPSEEK_API_KEY = ""
 
-# Bot configuration
-DEFAULT_BOT_CARD = "小喵助手"
+# 豆包API 配置（必填）
+DOUBAO_API_KEY = ""
+DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"
+DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+
+# 主人账号配置（用于权限控制），例如："123456789"
+MASTER_USER_ID = ""
+
+# 机器人配置
+DEFAULT_BOT_CARD = "小喵"
 ENABLE_GROUP_CONVERSATION = True
 
-# AI persona configuration
-AVAILABLE_PERSONAS = ["猫娘", "专业助手", "御姐", "柯南"]
+# 人格配置
+AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]
 DEFAULT_PERSONA = "猫娘"
 
-# Trigger configuration
+# 回复表情包概率（0~1）
+STICKER_REPLY_PROB = 0.35
+
+# 数据库配置
+DATABASE_PATH = "qqbot_sessions.db"
+
+# 会话配置
+MAX_CONTEXT_LENGTH = 30
+
+# 触发词配置
+TRIGGER_WORDS = ["小喵", "小御", "bot"]
 ENABLE_AT_TRIGGER = True
 ENABLE_KEYWORD_TRIGGER = True
 ENABLE_COMMAND_TRIGGER = True
 
-# Content filter configuration
+# 内容过滤配置
 ENABLE_CONTENT_FILTER = True
 ENABLE_IMAGE_FILTER = True
 
-# Admin groups configuration
+# 权限配置
 ENABLE_ADMIN_GROUPS = True
+ENABLE_MASTER_PERMISSIONS = True
+
+# 默认管理员群聊配置（可选；示例见下，填写真实群号后启用）
 DEFAULT_ADMIN_GROUPS = [
-    {
-        'group_id': '701192278',
-        'group_name': '默认管理员群聊'
-    }
+    # { 'group_id': '<your-group-id>', 'group_name': '管理员群聊' },
 ]
 '''
         
@@ -283,6 +338,7 @@ The program will output detailed logs when running, please troubleshoot based on
         
         print("\nPackage contents:")
         print("- src/ - Source code directory")
+        print("- docs/ - Documentation")
         print("- requirements.txt - Python dependencies")
         print("- config_template.py - Configuration template")
         print("- start.bat / start.sh - Startup scripts")

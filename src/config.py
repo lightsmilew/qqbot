@@ -7,6 +7,9 @@
 # WebSocket 配置
 WEBSOCKET_URI = "ws://120.48.44.110:3001"
 
+# Http API 配置
+HTTP_URL = "http://120.48.44.110:3000"
+
 # DeepSeek API 配置
 DEEPSEEK_API_KEY = "sk-926cb69d2ef9457fa581fd6eb8fe9444"
 

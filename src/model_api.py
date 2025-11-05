@@ -451,21 +451,8 @@ class MODELAPI:
         except BadRequestError as e:
             # 处理方舟接口400错误（如敏感内容）并返回友好提示
             err_text = str(e)
-            # 尝试提取错误码
-            code = None
-            try:
-                # openai.BadRequestError 可能包含 response.json()
-                resp = getattr(e, 'response', None)
-                if resp is not None:
-                    body = resp.json()
-                    code = (body or {}).get('error', {}).get('code')
-            except Exception:
-                pass
 
-            # 兼容字符串匹配
-            if not code:
-                if 'InputTextSensitiveContentDetected' in err_text or 'OutputImageSensitiveContentDetected' in err_text or 'SensitiveContentDetected' in err_text:
-                    code = 'SensitiveContentDetected'
+            if 'SensitiveContentDetected' in err_text:
                 logger.error(f"文生图生成失败: {e}", exc_info=True)
                 return "请求不被接受或参数无效，请更安全地描述或避开敏感词后重试喵~"
             else:
