@@ -964,11 +964,11 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "❌ 打赏图片文件不存在，请联系管理员喵~", group_id)
                     return
                 
-                # 使用 file 协议发送本地文件，格式如 file://D:/path.jpg
+                # 直接使用绝对路径（与当前实现兼容）
                 if os.name == 'nt':
-                    file_value = f"file://{image_path.replace('\\', '/')}"
+                    file_value = image_path.replace('\\', '/')
                 else:
-                    file_value = f"file://{image_path}"
+                    file_value = image_path
                 
                 msg_payload = [
                     {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
@@ -1259,11 +1259,11 @@ class WebSocketAPI:
                 return
             pick = random.choice(files)
             file_path = os.path.join(base_dir, pick)
-            # 使用 file 协议发送本地文件，Windows 规范为 file://D:/path
+            # 直接使用绝对路径
             if os.name == 'nt':
-                file_value = f"file://{file_path.replace('\\', '/')}"
+                file_value = file_path.replace('\\', '/')
             else:
-                file_value = f"file://{file_path}"
+                file_value = file_path
             img_segment = [{"type": "image", "data": {"file": file_value, "summary": "[表情]"}}]
             if group_id:
                 payload = {
