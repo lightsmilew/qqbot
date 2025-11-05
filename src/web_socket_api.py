@@ -4,6 +4,7 @@ import json
 import sys
 import os
 import asyncio
+import random
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import model_api as model_api
@@ -18,6 +19,7 @@ from logger_config import get_logger
 from config import MASTER_USER_ID
 from config import DEFAULT_BOT_CARD
 from config import MAX_CONTEXT_LENGTH
+from config import STICKER_REPLY_PROB
 # 获取日志记录器
 logger = get_logger('websocket')
 
@@ -873,17 +875,72 @@ class WebSocketAPI:
                 new_session_id = self.session_manager.switch_session(user_id, group_id)
                 await self.send_reply(user_id, "已创建新会话喵~", group_id)
             
+            elif cmd =='/gsearch':
+                # 群聊历史关键词搜索：/gsearch <关键词> [群号] [条数]
+                try:
+                    if len(parts) < 2:
+                        await self.send_reply(user_id, "用法：/gsearch <关键词> [群号] [条数]", group_id)
+                        return
+                    keyword = parts[1]
+                    target_group_id = group_id
+                    count = MAX_CONTEXT_LENGTH
+                    # 解析可选参数
+                    if len(parts) >= 3:
+                        if parts[2].isdigit() and len(parts[2]) >= 5:
+                            target_group_id = parts[2]
+                        elif parts[2].isdigit():
+                            count = max(10, min(int(parts[2]), 200))
+                    if len(parts) >= 4 and parts[3].isdigit():
+                        count = max(10, min(int(parts[3]), 200))
+                    if not target_group_id:
+                        await self.send_reply(user_id, "请在群聊中使用或显式提供群号：/gsearch 关键词 群号 [条数]", group_id)
+                        return
+                    # 拉取群历史并筛选
+                    response = http_api.get_group_msg_history(target_group_id, count=count)
+                    messages = response.get('data', {}).get('messages', [])
+                    matches = []
+                    for msg in messages:
+                        sender = msg.get('sender', {})
+                        nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
+                        content = ''
+                        for seg in msg.get('message', []):
+                            if seg.get('type') == 'text':
+                                content += seg.get('data', {}).get('text', '')
+                        if content and (keyword.lower() in content.lower()):
+                            matches.append(f"[{nickname}] {content}")
+                    if not matches:
+                        result_text = f"🔍 未在最近{count}条中找到包含『{keyword}』的消息"
+                    else:
+                        show = matches[:20]
+                        result_text = "🔍 关键词匹配（最多显示20条）：\n" + "\n".join(show)
+                        if len(matches) > 20:
+                            result_text += f"\n... 还有 {len(matches)-20} 条未显示"
+                    await self.send_reply(user_id, result_text, group_id)
+                except Exception as e:
+                    logger.error(f"群聊搜索失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, "❌ 搜索失败，请稍后再试喵~", group_id)
+
             elif cmd in ['/summary', '/总结']:
                 # 群聊总结功能（命令触发）
-                if not group_id:
-                    await self.send_reply(user_id, "此命令仅在群聊中可用喵~", group_id)
-                    return
                 try:
-                    # 可选参数：条数
+                    target_group_id = group_id
                     count = MAX_CONTEXT_LENGTH
-                    if len(parts) > 1 and parts[1].isdigit():
-                        count = max(1, min(int(parts[1]), 100))
-                    response = http_api.get_group_msg_history(group_id, count=count)
+                    # 支持两种参数顺序：/summary [群号] [条数] 或 /summary [条数]
+                    if len(parts) > 1:
+                        # 如果第一个参数是纯数字且长度>=5，则优先当群号
+                        if parts[1].isdigit() and len(parts[1]) >= 5:
+                            target_group_id = parts[1]
+                            if len(parts) > 2 and parts[2].isdigit():
+                                count = max(1, min(int(parts[2]), 100))
+                        else:
+                            # 否则当作条数
+                            if parts[1].isdigit():
+                                count = max(1, min(int(parts[1]), 100))
+                    # 如果没有上下文群号且未提供目标群号，则提示
+                    if not target_group_id:
+                        await self.send_reply(user_id, "用法：/summary [群号] [条数]\n示例：/summary 123456789 50", group_id)
+                        return
+                    response = http_api.get_group_msg_history(target_group_id, count=count)
                     history_message = tl.extract_group_messages_for_summary(response)
                     model_response = self.model_api.summarize_group_messages(history_message)
                     await self.send_reply(
@@ -907,12 +964,11 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "❌ 打赏图片文件不存在，请联系管理员喵~", group_id)
                     return
                 
-                # 使用绝对路径发送本地图片（OneBot 支持直接使用绝对路径）
-                # Windows 系统需要将反斜杠转换为正斜杠
+                # 使用 file 协议发送本地文件，格式如 file://D:/path.jpg
                 if os.name == 'nt':
-                    file_value = image_path.replace('\\', '/')
+                    file_value = f"file://{image_path.replace('\\', '/')}"
                 else:
-                    file_value = image_path
+                    file_value = f"file://{image_path}"
                 
                 msg_payload = [
                     {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
@@ -962,16 +1018,27 @@ class WebSocketAPI:
                 
             # 违规记录查询
             elif cmd == '/violations':
+                # /violations [用户ID] — 不指定时列出所有人的记录（默认当前群）
                 target_user = parts[1] if len(parts) > 1 else None
-                violations = self.content_filter.get_violations(target_user, group_id, 20)
-                
+                violations = self.content_filter.get_violations(target_user, group_id, 50)
+
                 if violations:
-                    violation_text = "📋 违规记录：\n"
-                    for i, v in enumerate(violations[:10], 1):
-                        violation_text += f"{i}. [{v['violation_type']}] {v['content']}\n"
+                    if target_user:
+                        title = f"📋 违规记录（用户: {target_user}）：\n"
+                    else:
+                        scope = f"群 {group_id}" if group_id else "全部范围"
+                        title = f"📋 违规记录（所有人，{scope}）：\n"
+                    lines = []
+                    for i, v in enumerate(violations[:20], 1):
+                        user_part = f"用户:{v.get('user_id','?')} " if not target_user else ""
+                        time_part = f" 时间:{v.get('created_at','')}" if v.get('created_at') else ""
+                        lines.append(f"{i}. {user_part}[{v['violation_type']}] {v['content']}{time_part}")
+                    violation_text = title + "\n".join(lines)
+                    if len(violations) > 20:
+                        violation_text += f"\n... 还有 {len(violations)-20} 条未显示"
                 else:
                     violation_text = "没有找到违规记录喵~"
-                
+
                 await self.send_reply(user_id, violation_text, group_id)
                 
             # 撤回记录查询
@@ -1141,6 +1208,8 @@ class WebSocketAPI:
                     "params": {"user_id": user_id, "message": segments}
                 }
             await self.send(payload)
+            # 发送随机贴纸
+            await self._send_random_sticker(user_id=user_id, group_id=group_id)
             return
 
         if group_id:
@@ -1160,7 +1229,6 @@ class WebSocketAPI:
                 }
             }
             await self.send(text_reply)
-            # 未提供 segments 时不附加表情包
         else:
             # 私聊回复：第一条发送文字，表情包单独发送第二条
             text_reply = {
@@ -1171,7 +1239,45 @@ class WebSocketAPI:
                 }
             }
             await self.send(text_reply)
-            # 未提供 segments 时不附加表情包
+
+    async def _send_random_sticker(self, user_id: str, group_id: str = None):
+        """从 stickers 目录随机选取一张表情包，单独发送一条图片消息。"""
+        try:
+            # 概率控制，不是每条消息都发送
+            try:
+                prob = float(STICKER_REPLY_PROB)
+            except Exception:
+                prob = 0.0
+            if prob <= 0 or random.random() >= prob:
+                return
+            base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images", "stickers")
+            if not os.path.isdir(base_dir):
+                return
+            files = [f for f in os.listdir(base_dir) if f.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp"))]
+            if not files:
+                return
+            pick = random.choice(files)
+            file_path = os.path.join(base_dir, pick)
+            # 使用 file 协议发送本地文件，Windows 规范为 file://D:/path
+            if os.name == 'nt':
+                file_value = f"file://{file_path.replace('\\', '/')}"
+            else:
+                file_value = f"file://{file_path}"
+            img_segment = [{"type": "image", "data": {"file": file_value, "summary": "[表情]"}}]
+            if group_id:
+                payload = {
+                    "action": "send_group_msg",
+                    "params": {"group_id": group_id, "message": img_segment}
+                }
+            else:
+                payload = {
+                    "action": "send_private_msg",
+                    "params": {"user_id": user_id, "message": img_segment}
+                }
+            logger.info(f"发送随机贴纸: {payload}")
+            await self.send(payload)
+        except Exception as e:
+            logger.debug(f"发送随机贴纸失败: {e}")
     
     async def handle_notice_message(self, data):
         """处理通知消息（如撤回消息、戳一戳等）"""
@@ -1730,9 +1836,10 @@ class WebSocketAPI:
 /violations [用户ID]             # 查看违规记录
 /recalls [用户ID] [群号]         # 查看撤回记录
 /filter stats                   # 查看过滤统计
-/summary [条数]                 # 总结最近群聊消息（仅群聊）
+/summary [群号] [条数]          # 总结指定群或当前群的最近消息
+/gsearch <关键词> [群号] [条数]  # 在指定群或当前群的最近消息中搜索
 
-💡 这些命令帮助您查看系统数据"""
+💡 说明：群号可选；在群聊中省略群号默认当前群。"""
                 
             elif category == 'draw':
                 help_text = """🎨 绘图命令（所有用户可用）：

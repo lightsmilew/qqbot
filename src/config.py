@@ -26,6 +26,9 @@ ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]  # 可用人格列表
 DEFAULT_PERSONA = "猫娘"  # 默认人格
 
+# 回复表情包概率（0~1）。用于控制每次文本回复后是否追加随机贴纸
+STICKER_REPLY_PROB = 0.35
+
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
 
