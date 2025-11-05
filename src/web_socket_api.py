@@ -974,6 +974,7 @@ class WebSocketAPI:
                     {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
                     {"type": "text", "data": {"text": "\n💝 感谢打赏喵~"}}
                 ]
+                print(msg_payload)
                 await self.send_reply(user_id, group_id=group_id, segments=msg_payload)
 
             elif cmd == '/draw':
