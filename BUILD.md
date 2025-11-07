@@ -27,23 +27,22 @@ python3 build.py
 - Python 3.7 或更高版本
 - 确保Python已添加到PATH环境变量
 
-### 2. 检查项目结构
-确保项目目录包含以下文件：
+### 2. 检查项目结构（核心文件）
 ```
 QQBot/
 ├── src/
 │   ├── main.py
 │   ├── web_socket_api.py
-│   ├── deepseek_api.py
 │   ├── session_manager.py
-│   ├── data/
-│   │   ├── database.py
-│   │   └── db_maintenance.py
+│   ├── model_api.py
 │   ├── content_filter.py
 │   ├── http_api.py
-│   ├── tools.py
 │   ├── trigger_config.py
-│   └── config.py
+│   └── data/
+│       ├── database.py
+│       └── db_maintenance.py
+├── docs/
+│   └── QQBot_完整使用指南.md
 ├── build.py
 ├── build.bat
 ├── build.sh
@@ -57,10 +56,11 @@ QQBot/
 1. 检查Python环境
 2. 清理旧的打包文件
 3. 复制源代码文件
-4. 创建启动脚本
-5. 创建配置模板
-6. 创建README文件
-7. 打包成ZIP文件
+4. 复制 docs 文档
+5. 创建启动脚本（包含虚拟环境创建与激活）
+6. 创建配置模板
+7. 创建README文件
+8. 打包成ZIP文件
 
 ### 手动打包
 如果自动打包失败，可以手动执行：
@@ -95,10 +95,11 @@ dist/
 ```
 QQBot/
 ├── src/                # 源代码目录
+├── docs/               # 文档（完整使用指南等）
 ├── requirements.txt    # Python依赖项
 ├── config_template.py  # 配置模板
-├── start.bat          # Windows启动脚本
-├── start.sh           # Linux/Mac启动脚本
+├── start.bat          # Windows启动脚本（含 venv 创建与激活）
+├── start.sh           # Linux/Mac启动脚本（含 venv 创建与激活）
 └── README.md          # 使用说明
 ```
 
@@ -117,11 +118,11 @@ pip install -r requirements.txt
 # 复制配置模板
 cp config_template.py src/config.py
 
-# 编辑配置文件
-# 修改以下配置项：
-# - WEBSOCKET_URI: WebSocket连接地址
-# - DEEPSEEK_API_KEY: DeepSeek API密钥
-# - MASTER_USER_ID: 主人账号ID
+# 编辑配置文件，至少修改：
+# - WEBSOCKET_URI: 机器人平台 WebSocket 地址（示例：ws://<your-websocket-host>:<port>）
+# - HTTP_URL: HTTP API 地址（示例：http://<your-http-host>:<port>）
+# - MASTER_USER_ID: 主人账号（字符串）
+# 可选：DEEPSEEK_API_KEY、DOUBAO_API_KEY/DOUBAO_MODEL/DOUBAO_BASE_URL 等
 ```
 
 ### 4. 启动运行
@@ -132,6 +133,11 @@ start.bat
 # Linux/Mac
 ./start.sh
 ```
+
+启动脚本会自动：
+- 创建并激活 .venv 虚拟环境
+- 安装依赖（requirements.txt）
+- 启动机器人（python src/main.py）
 
 ## 🛠️ 故障排除
 

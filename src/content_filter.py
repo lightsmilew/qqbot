@@ -18,19 +18,28 @@ class ContentFilter:
         else:
             self.db = DatabaseManager(db_path)
     
-    def check_user_blacklist(self, user_id: str, group_id: str = None) -> bool:
+    def check_user_blacklist(self, user_id: str, group_id: str = None, blacklist_type: str = 'function') -> bool:
         """
-        检查用户是否在黑名单中
+        检查用户是否在黑名单中（默认检查功能黑名单）
         先检查全局黑名单，再检查群聊黑名单（如果提供了 group_id）
         
         Args:
             user_id: 用户ID
             group_id: 群聊ID（可选，如果提供则也会检查群聊黑名单）
+            blacklist_type: 黑名单类型，'function' 功能黑名单 或 'account' 账号黑名单，默认 'function'
         
         Returns:
-            bool: 如果用户在全局黑名单或群聊黑名单中返回True
+            bool: 如果用户在指定类型的黑名单中返回True
         """
-        return self.db.is_blacklisted(user_id, group_id)
+        return self.db.is_blacklisted(user_id, group_id, blacklist_type)
+    
+    def check_account_blacklist(self, user_id: str, group_id: str = None) -> bool:
+        """检查用户是否在账号黑名单中（用于拒绝加群和好友申请）"""
+        return self.db.is_account_blacklisted(user_id, group_id)
+    
+    def check_function_blacklist(self, user_id: str, group_id: str = None) -> bool:
+        """检查用户是否在功能黑名单中（用于禁用功能）"""
+        return self.db.is_function_blacklisted(user_id, group_id)
     
     def check_banned_words(self, content: str) -> List[Dict]:
         """检查内容是否包含违禁词"""
@@ -57,27 +66,27 @@ class ContentFilter:
             'action': 'pass'
         }
         
-        # 检查黑名单（先检查全局，再检查群聊）
-        if self.check_user_blacklist(user_id, group_id):
-            # 先检查是否为全局黑名单
-            if self.db.is_globally_blacklisted(user_id):
+        # 检查功能黑名单（只检查功能黑名单，不影响加群和好友申请）
+        if self.check_function_blacklist(user_id, group_id):
+            # 先检查是否为全局功能黑名单
+            if self.db.is_globally_blacklisted(user_id, 'function'):
                 result.update({
                     'allowed': False,
-                    'reason': '用户已被加入全局黑名单',
+                    'reason': '用户已被加入全局功能黑名单',
                     'severity': 'block',
                     'action': 'ignore'
                 })
-            elif group_id and self.db.is_group_blacklisted(user_id, group_id):
+            elif group_id and self.db.is_group_blacklisted(user_id, group_id, 'function'):
                 result.update({
                     'allowed': False,
-                    'reason': '用户已被加入当前群聊黑名单',
+                    'reason': '用户已被加入当前群聊功能黑名单',
                     'severity': 'block',
                     'action': 'ignore'
                 })
             else:
                 result.update({
                     'allowed': False,
-                    'reason': '用户已被加入黑名单',
+                    'reason': '用户已被加入功能黑名单',
                     'severity': 'block',
                     'action': 'ignore'
                 })
@@ -204,17 +213,17 @@ class ContentFilter:
         """记录违规行为"""
         self.db.record_violation(user_id, group_id, violation_type, content, matched_word, severity)
     
-    def add_to_blacklist(self, user_id: str, group_id: str = None, reason: str = "", added_by: str = ""):
+    def add_to_blacklist(self, user_id: str, group_id: str = None, reason: str = "", added_by: str = "", blacklist_type: str = "function"):
         """添加用户到黑名单"""
-        self.db.add_to_blacklist(user_id, group_id, reason, added_by)
+        self.db.add_to_blacklist(user_id, group_id, reason, added_by, blacklist_type)
     
-    def remove_from_blacklist(self, user_id: str, group_id: str = None):
+    def remove_from_blacklist(self, user_id: str, group_id: str = None, blacklist_type: str = None):
         """从黑名单移除用户"""
-        self.db.remove_from_blacklist(user_id, group_id)
+        self.db.remove_from_blacklist(user_id, group_id, blacklist_type)
     
-    def get_blacklist(self, group_id: str = None) -> List[Dict]:
+    def get_blacklist(self, group_id: str = None, blacklist_type: str = None) -> List[Dict]:
         """获取黑名单列表"""
-        return self.db.get_blacklist(group_id)
+        return self.db.get_blacklist(group_id, blacklist_type)
     
     def add_banned_word(self, word: str, word_type: str = 'contains', 
                        severity: str = 'warning', added_by: str = ""):

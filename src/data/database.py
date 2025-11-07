@@ -83,10 +83,27 @@ class DatabaseManager:
                 group_id TEXT,
                 reason TEXT,
                 added_by TEXT,
+                blacklist_type TEXT CHECK(blacklist_type IN ('function', 'account')) DEFAULT 'function',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 is_active BOOLEAN DEFAULT 1
             )
         ''')
+        
+        # 添加 blacklist_type 字段（如果不存在）
+        try:
+            cursor.execute('ALTER TABLE blacklist ADD COLUMN blacklist_type TEXT CHECK(blacklist_type IN ("function", "account")) DEFAULT "function"')
+            conn.commit()
+        except sqlite3.OperationalError:
+            # 字段已存在，忽略错误
+            pass
+        
+        # 为现有记录设置默认类型（如果没有类型，默认为功能黑名单）
+        cursor.execute('''
+            UPDATE blacklist 
+            SET blacklist_type = 'function' 
+            WHERE blacklist_type IS NULL
+        ''')
+        conn.commit()
         
         # 创建违禁词表
         cursor.execute('''
@@ -643,19 +660,20 @@ class DatabaseManager:
             conn.commit()
     
     # 黑名单管理方法
-    def add_to_blacklist(self, user_id: str, group_id: str = None, reason: str = "", added_by: str = ""):
+    def add_to_blacklist(self, user_id: str, group_id: str = None, reason: str = "", added_by: str = "", blacklist_type: str = "function"):
         """
         添加用户到黑名单
         - 如果 group_id 为 None，添加到全局黑名单
         - 如果 group_id 不为 None，添加到指定群聊的黑名单
+        - blacklist_type: 'function' 功能黑名单（仅禁用功能）或 'account' 账号黑名单（拒绝加群和好友申请）
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            # 先检查是否已存在该用户的黑名单记录（相同类型）
+            # 先检查是否已存在该用户的黑名单记录（相同类型和群聊）
             cursor.execute('''
                 SELECT id FROM blacklist 
-                WHERE user_id = ? AND group_id = ? AND is_active = 1
-            ''', (user_id, group_id))
+                WHERE user_id = ? AND group_id = ? AND blacklist_type = ? AND is_active = 1
+            ''', (user_id, group_id, blacklist_type))
             existing = cursor.fetchone()
             
             if existing:
@@ -663,103 +681,146 @@ class DatabaseManager:
                 cursor.execute('''
                     UPDATE blacklist 
                     SET reason = ?, added_by = ?, created_at = ?
-                    WHERE user_id = ? AND group_id = ? AND is_active = 1
-                ''', (reason, added_by, get_current_timestamp(), user_id, group_id))
+                    WHERE user_id = ? AND group_id = ? AND blacklist_type = ? AND is_active = 1
+                ''', (reason, added_by, get_current_timestamp(), user_id, group_id, blacklist_type))
             else:
                 # 如果不存在，插入新记录
                 cursor.execute('''
-                    INSERT INTO blacklist (user_id, group_id, reason, added_by, created_at)
-                    VALUES (?, ?, ?, ?, ?)
-                ''', (user_id, group_id, reason, added_by, get_current_timestamp()))
+                    INSERT INTO blacklist (user_id, group_id, reason, added_by, blacklist_type, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (user_id, group_id, reason, added_by, blacklist_type, get_current_timestamp()))
             conn.commit()
     
-    def remove_from_blacklist(self, user_id: str, group_id: str = None):
+    def remove_from_blacklist(self, user_id: str, group_id: str = None, blacklist_type: str = None):
         """
         从黑名单移除用户
         - 如果 group_id 为 None，从全局黑名单移除
         - 如果 group_id 不为 None，从指定群聊的黑名单移除
+        - blacklist_type: 如果指定，只移除指定类型的黑名单；如果为 None，移除所有类型
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('''
-                UPDATE blacklist SET is_active = 0 
-                WHERE user_id = ? AND group_id = ? AND is_active = 1
-            ''', (user_id, group_id))
+            if blacklist_type:
+                cursor.execute('''
+                    UPDATE blacklist SET is_active = 0 
+                    WHERE user_id = ? AND group_id = ? AND blacklist_type = ? AND is_active = 1
+                ''', (user_id, group_id, blacklist_type))
+            else:
+                cursor.execute('''
+                    UPDATE blacklist SET is_active = 0 
+                    WHERE user_id = ? AND group_id = ? AND is_active = 1
+                ''', (user_id, group_id))
             conn.commit()
     
-    def is_blacklisted(self, user_id: str, group_id: str = None) -> bool:
+    def is_blacklisted(self, user_id: str, group_id: str = None, blacklist_type: str = None) -> bool:
         """
         检查用户是否在黑名单中
         先检查全局黑名单（group_id 为 None），再检查群聊黑名单（如果提供了 group_id）
         
+        Args:
+            user_id: 用户ID
+            group_id: 群聊ID（可选）
+            blacklist_type: 黑名单类型（'function' 或 'account'），如果为 None 则检查所有类型
+        
         Returns:
-            bool: 如果用户在全局黑名单或群聊黑名单中返回True
+            bool: 如果用户在指定类型的黑名单中返回True
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            # 构建查询条件
+            if blacklist_type:
+                type_condition = "AND blacklist_type = ?"
+                params = [user_id, blacklist_type]
+            else:
+                type_condition = ""
+                params = [user_id]
+            
             # 先检查全局黑名单
-            cursor.execute('''
+            query = f'''
                 SELECT COUNT(*) FROM blacklist 
-                WHERE user_id = ? AND group_id IS NULL AND is_active = 1
-            ''', (user_id,))
+                WHERE user_id = ? AND group_id IS NULL AND is_active = 1 {type_condition}
+            '''
+            cursor.execute(query, params)
             if cursor.fetchone()[0] > 0:
                 return True
             
             # 如果提供了 group_id，再检查群聊黑名单
             if group_id:
-                cursor.execute('''
-                    SELECT COUNT(*) FROM blacklist 
-                    WHERE user_id = ? AND group_id = ? AND is_active = 1
-                ''', (user_id, group_id))
+                if blacklist_type:
+                    query = f'''
+                        SELECT COUNT(*) FROM blacklist 
+                        WHERE user_id = ? AND group_id = ? AND is_active = 1 AND blacklist_type = ?
+                    '''
+                    params = [user_id, group_id, blacklist_type]
+                else:
+                    query = '''
+                        SELECT COUNT(*) FROM blacklist 
+                        WHERE user_id = ? AND group_id = ? AND is_active = 1
+                    '''
+                    params = [user_id, group_id]
+                
+                cursor.execute(query, params)
                 if cursor.fetchone()[0] > 0:
                     return True
             
             return False
     
-    def is_globally_blacklisted(self, user_id: str) -> bool:
+    def is_account_blacklisted(self, user_id: str, group_id: str = None) -> bool:
+        """检查用户是否在账号黑名单中（用于拒绝加群和好友申请）"""
+        return self.is_blacklisted(user_id, group_id, blacklist_type='account')
+    
+    def is_function_blacklisted(self, user_id: str, group_id: str = None) -> bool:
+        """检查用户是否在功能黑名单中（用于禁用功能）"""
+        return self.is_blacklisted(user_id, group_id, blacklist_type='function')
+    
+    def is_globally_blacklisted(self, user_id: str, blacklist_type: str = None) -> bool:
         """检查用户是否在全局黑名单中"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT COUNT(*) FROM blacklist 
-                WHERE user_id = ? AND group_id IS NULL AND is_active = 1
-            ''', (user_id,))
-            return cursor.fetchone()[0] > 0
+        return self.is_blacklisted(user_id, None, blacklist_type)
     
-    def is_group_blacklisted(self, user_id: str, group_id: str) -> bool:
+    def is_group_blacklisted(self, user_id: str, group_id: str, blacklist_type: str = None) -> bool:
         """检查用户是否在指定群聊的黑名单中"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT COUNT(*) FROM blacklist 
-                WHERE user_id = ? AND group_id = ? AND is_active = 1
-            ''', (user_id, group_id))
-            return cursor.fetchone()[0] > 0
+        return self.is_blacklisted(user_id, group_id, blacklist_type)
     
-    def get_blacklist(self, group_id: str = None) -> List[Dict]:
+    def get_blacklist(self, group_id: str = None, blacklist_type: str = None) -> List[Dict]:
         """
         获取黑名单列表
         - 如果 group_id 为 None，返回全局黑名单
         - 如果 group_id 不为 None，返回指定群聊的黑名单
+        - blacklist_type: 如果指定，只返回指定类型的黑名单；如果为 None，返回所有类型
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            if group_id is None:
-                # 获取全局黑名单
-                cursor.execute('''
-                    SELECT user_id, group_id, reason, added_by, created_at
-                    FROM blacklist 
-                    WHERE group_id IS NULL AND is_active = 1
-                    ORDER BY created_at DESC
-                ''')
+            if blacklist_type:
+                type_condition = "AND blacklist_type = ?"
+                if group_id is None:
+                    cursor.execute(f'''
+                        SELECT user_id, group_id, reason, added_by, blacklist_type, created_at
+                        FROM blacklist 
+                        WHERE group_id IS NULL AND is_active = 1 {type_condition}
+                        ORDER BY created_at DESC
+                    ''', (blacklist_type,))
+                else:
+                    cursor.execute(f'''
+                        SELECT user_id, group_id, reason, added_by, blacklist_type, created_at
+                        FROM blacklist 
+                        WHERE group_id = ? AND is_active = 1 {type_condition}
+                        ORDER BY created_at DESC
+                    ''', (group_id, blacklist_type))
             else:
-                # 获取指定群聊的黑名单
-                cursor.execute('''
-                    SELECT user_id, group_id, reason, added_by, created_at
-                    FROM blacklist 
-                    WHERE group_id = ? AND is_active = 1
-                    ORDER BY created_at DESC
-                ''', (group_id,))
+                if group_id is None:
+                    cursor.execute('''
+                        SELECT user_id, group_id, reason, added_by, blacklist_type, created_at
+                        FROM blacklist 
+                        WHERE group_id IS NULL AND is_active = 1
+                        ORDER BY created_at DESC
+                    ''')
+                else:
+                    cursor.execute('''
+                        SELECT user_id, group_id, reason, added_by, blacklist_type, created_at
+                        FROM blacklist 
+                        WHERE group_id = ? AND is_active = 1
+                        ORDER BY created_at DESC
+                    ''', (group_id,))
             
             results = []
             for row in cursor.fetchall():
@@ -768,7 +829,8 @@ class DatabaseManager:
                     'group_id': row[1],
                     'reason': row[2],
                     'added_by': row[3],
-                    'created_at': row[4]
+                    'blacklist_type': row[4] if len(row) > 4 else 'function',
+                    'created_at': row[5] if len(row) > 5 else row[4]
                 })
             return results
     

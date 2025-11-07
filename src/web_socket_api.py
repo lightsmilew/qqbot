@@ -1,4 +1,5 @@
 from re import L
+import re
 import websockets
 import json
 import sys
@@ -49,6 +50,8 @@ class WebSocketAPI:
         # 回复模式与AI语音音色
         self.reply_mode = 'text'  # 可选：'text' 或 'voice'
         self.voice_character = 'lucy-voice-suxinjiejie'
+        # 待审批的好友请求 {flag: {'user_id': str, 'comment': str, 'time': str}}
+        self.pending_friend_requests = {}
         self._initialize_all_group_cards()
         logger.info("✅ WebSocketAPI 初始化完成")
     
@@ -62,7 +65,9 @@ class WebSocketAPI:
     
     def get_bot_card(self, group_id: str = None) -> str:
         """获取指定群的机器人群名片"""
-        if group_id and group_id in self.bot_cards:
+        if group_id:
+            if group_id not in self.bot_cards:
+                self.update_bot_card(group_id)
             return self.bot_cards[group_id]
         return self.default_bot_card
     
@@ -169,26 +174,6 @@ class WebSocketAPI:
             if self._listen_task and not self._listen_task.done():
                 self._listen_task.cancel()
 
-    def _is_management_command(self, content: str) -> bool:
-        """检查是否是管理命令"""
-        if not content.startswith('/'):
-            return False
-        
-        # 获取命令部分
-        parts = content.split()
-        if not parts:
-            return False
-        
-        command = parts[0].lower()
-        
-        # 管理命令列表
-        management_commands = [
-            '/help', '/clear', '/sessions', '/stats', '/new', '/voices', '/replymode',
-            '/blacklist', '/word', '/violations', '/recalls', '/filter', 
-            '/persona', '/trigger', '/group', '/banned', '/admin', '/mute', '/unmute', '/manager'
-        ]
-        
-        return command in management_commands
     
     def _create_user_specific_context(self, session_messages, current_user_id):
         """为特定用户创建会话上下文，替换主人的特殊提示词"""
@@ -217,52 +202,7 @@ class WebSocketAPI:
             logger.error(f"❌ 创建用户特定上下文失败: {e}", exc_info=True)
             return session_messages  # 出错时返回原始消息
     
-    def _parse_message_segments(self, message_value):
-        """将 OneBot 消息（字符串或段数组）格式化为可读文本，并提取图片URL列表。"""
-        try:
-            text_parts = []
-            image_urls = []
-            if isinstance(message_value, list):
-                for seg in message_value:
-                    seg_type = seg.get('type')
-                    seg_data = seg.get('data', {})
-                    if seg_type == 'text':
-                        text_parts.append(seg_data.get('text', ''))
-                    elif seg_type == 'image':
-                        url = seg_data.get('url') or seg_data.get('file') or ''
-                        if url:
-                            image_urls.append(url)
-                        text_parts.append('[图片]')
-                    elif seg_type == 'face':
-                        text_parts.append('[表情]')
-                    elif seg_type == 'reply':
-                        # 避免嵌套解析，这里仅标注
-                        text_parts.append(f"[回复:{seg_data.get('id')}]")
-                    elif seg_type == 'at':
-                        qq = seg_data.get('qq', '')
-                        text_parts.append(f"@{qq}")
-                    else:
-                        text_parts.append(f"[{seg_type}]")
-                return ''.join(text_parts).strip(), image_urls
-            elif isinstance(message_value, str):
-                return message_value.strip(), []
-            else:
-                return '', []
-        except Exception:
-            return '', []
 
-    def _get_original_message_content(self, message_id: str):
-        """调用 HTTP 接口获取原始消息并格式化返回 (text, image_urls)。"""
-        try:
-            result = http_api.get_msg(int(message_id))
-            if isinstance(result, dict) and result.get('status') == 'ok':
-                data = result.get('data', {})
-                message_value = data.get('message')
-                text, imgs = self._parse_message_segments(message_value)
-                return text, imgs
-            return None, []
-        except Exception:
-            return None, []
 
     async def close(self):
         if self.connection is not None:
@@ -275,7 +215,7 @@ class WebSocketAPI:
         user_id = data.get('user_id')
         
         # 检查黑名单（黑名单用户禁用所有功能）
-        if self.check_blacklist(str(user_id), None):
+        if self.check_function_blacklist(str(user_id), None):
             logger.info(f"黑名单用户 {user_id} 尝试使用功能，已拒绝")
             return  # 直接返回，不处理任何功能
         nickname = sender.get('nickname') or str(sender.get('user_id', ''))
@@ -301,7 +241,7 @@ class WebSocketAPI:
                 # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
                 if replied_message_id:
-                    rep_text, rep_imgs = self._get_original_message_content(str(replied_message_id))
+                    rep_text, rep_imgs = tl.get_original_message_content(str(replied_message_id))
                     replied_message_content = rep_text
                     # 将回复中的图片也纳入当前上下文图片列表（可选）
                     if rep_imgs:
@@ -332,7 +272,7 @@ class WebSocketAPI:
             self.db.cache_message(str(message_id), user_id, None, content)
         
         # 内容过滤检查（跳过命令）
-        if not self._is_management_command(content):
+        if not tl.is_management_command(content):
             filter_result = self.content_filter.filter_content(user_id, content)
             if not filter_result['allowed']:
                 logger.warning(f"内容被过滤: {filter_result['reason']}")
@@ -452,7 +392,7 @@ class WebSocketAPI:
         group_id = data.get('group_id')
         
         # 检查黑名单（黑名单用户禁用所有功能）
-        if self.check_blacklist(str(user_id), str(group_id)):
+        if self.check_function_blacklist(str(user_id), str(group_id)):
             logger.info(f"黑名单用户 {user_id} 在群 {group_id} 尝试使用功能，已拒绝")
             return  # 直接返回，不处理任何功能
         
@@ -473,7 +413,7 @@ class WebSocketAPI:
                 # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
                 if replied_message_id:
-                    rep_text, rep_imgs = self._get_original_message_content(str(replied_message_id))
+                    rep_text, rep_imgs = tl.get_original_message_content(str(replied_message_id))
                     replied_message_content = rep_text
                     if rep_imgs:
                         image_urls.extend([u for u in rep_imgs if u])
@@ -537,7 +477,7 @@ class WebSocketAPI:
         
         if is_admin_group:
             # 内容过滤检查（仅管理员群聊，跳过命令）
-            if not self._is_management_command(content):
+            if not tl.is_management_command(content):
                 filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
                 if not filter_result['allowed']:
                     await self.delete_message(data.get('message_id'))
@@ -798,9 +738,36 @@ class WebSocketAPI:
         # 其他权限默认拒绝
         return False
     
-    def check_blacklist(self, user_id: str, group_id: str = None) -> bool:
+    def get_permission_denied_message(self, permission: str) -> str:
         """
-        检查用户是否在黑名单中
+        获取权限不足的提示信息
+        
+        Args:
+            permission: 权限类型
+        
+        Returns:
+            str: 权限不足的提示信息
+        """
+        permission_messages = {
+            'master': '❌ 权限不足，此操作需要主人权限\n💡 使用 /help permission 查看权限说明',
+            'admin': '❌ 权限不足，此操作需要管理员或主人权限\n💡 使用 /help permission 查看权限说明',
+            'word': '❌ 权限不足，此操作需要管理员或主人权限\n💡 违禁词管理功能仅管理员和主人可用',
+            'ban': '❌ 权限不足，此操作需要管理员或主人权限\n💡 禁言管理功能仅管理员和主人可用',
+            'blacklist': '❌ 权限不足，此操作需要管理员或主人权限\n💡 黑名单管理功能仅管理员和主人可用',
+            'banned': '❌ 权限不足，此操作需要管理员或主人权限\n💡 违禁图片管理功能仅管理员和主人可用'
+        }
+        
+        # 根据权限类型返回相应的提示信息
+        if permission == 'master':
+            return permission_messages['master']
+        elif permission in ['admin', 'word', 'ban', 'blacklist', 'banned']:
+            return permission_messages.get(permission, permission_messages['admin'])
+        else:
+            return permission_messages['admin']
+    
+    def check_function_blacklist(self, user_id: str, group_id: str = None) -> bool:
+        """
+        检查用户是否在功能黑名单中（用于禁用功能）
         先检查全局黑名单，再检查群聊黑名单（如果提供了 group_id）
         
         Args:
@@ -808,14 +775,27 @@ class WebSocketAPI:
             group_id: 群聊ID（可选，如果提供则也会检查群聊黑名单）
         
         Returns:
-            bool: 如果用户在全局黑名单或群聊黑名单中返回True，否则返回False
+            bool: 如果用户在功能黑名单中返回True，否则返回False
         """
-        return self.content_filter.check_user_blacklist(str(user_id), str(group_id) if group_id else None)
+        return self.content_filter.check_function_blacklist(str(user_id), str(group_id) if group_id else None)
+    
+    def check_account_blacklist(self, user_id: str, group_id: str = None) -> bool:
+        """
+        检查用户是否在账号黑名单中（用于拒绝加群和好友申请）
+        
+        Args:
+            user_id: 用户ID
+            group_id: 群聊ID（可选）
+        
+        Returns:
+            bool: 如果用户在账号黑名单中返回True，否则返回False
+        """
+        return self.content_filter.check_account_blacklist(str(user_id), str(group_id) if group_id else None)
     
     async def handle_session_command(self, user_id: str, command: str, nickname: str, group_id: str = None, data: dict = None):
         """处理会话管理命令"""
         # 检查黑名单（黑名单用户禁用所有功能）
-        if self.check_blacklist(str(user_id), str(group_id) if group_id else None):
+        if self.check_function_blacklist(str(user_id), str(group_id) if group_id else None):
             logger.info(f"黑名单用户 {user_id} 尝试使用命令，已拒绝")
             await self.send_reply(user_id, "❌ 您已被加入黑名单，无法使用此功能", group_id)
             return
@@ -833,7 +813,8 @@ class WebSocketAPI:
                 
             elif cmd in ['/botmute']:
                 # 仅主人可控制自我禁言
-                if str(user_id) != str(self.master_user_id):
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 # /botmute on|off
                 mode = parts[1].lower() if len(parts) > 1 else ''
@@ -894,7 +875,7 @@ class WebSocketAPI:
             elif cmd == '/voices':
                 # 仅主人可用
                 if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 try:
                     chat_type = 1 if group_id else 0
@@ -908,7 +889,7 @@ class WebSocketAPI:
             elif cmd == '/replymode':
                 # 仅主人可切换回复模式：text/voice
                 if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 mode = parts[1].lower() if len(parts) > 1 else ''
                 if mode not in ['text', 'voice']:
@@ -1057,14 +1038,14 @@ class WebSocketAPI:
             # 黑名单管理命令
             elif cmd == '/blacklist':
                 if not self.check_permission(user_id, 'blacklist'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('blacklist'), group_id)
                     return
                 await self.handle_blacklist_command(user_id, parts, group_id, data)
                 
             # 违禁词管理命令
             elif cmd == '/word':
                 if not self.check_permission(user_id, 'word'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('word'), group_id)
                     return
                 await self.handle_word_command(user_id, parts, group_id)
                 
@@ -1147,21 +1128,21 @@ class WebSocketAPI:
             # AI人格管理命令（仅主人）
             elif cmd == '/persona':
                 if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 await self.handle_persona_command(user_id, parts, group_id)
                 
             # 触发词管理命令（仅主人）
             elif cmd == '/trigger':
                 if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 await self.handle_trigger_command(user_id, parts, group_id)
                 
             # 群聊统一会话管理命令（仅主人）
             elif cmd == '/group':
                 if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 await self.handle_group_command(user_id, parts, group_id)
                 
@@ -1169,14 +1150,14 @@ class WebSocketAPI:
             # 违禁图片管理命令（管理员或主人）
             elif cmd == '/banned':
                 if not self.check_permission(user_id, 'banned'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('banned'), group_id)
                     return
                 await self.handle_banned_image_command(user_id, parts, group_id, data)
                 
             # 管理员群聊管理命令（仅主人）
             elif cmd == '/admin':
                 if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 await self.handle_admin_group_command(user_id, parts, group_id)
             
@@ -1188,23 +1169,30 @@ class WebSocketAPI:
                     target_token = parts[1]
                     is_self_mute = (target_token.lower() == 'me') or (target_token == str(user_id))
                 if not is_self_mute and not self.check_permission(user_id, 'ban'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('ban'), group_id)
                     return
                 await self.handle_mute_command(user_id, parts, group_id)
             
             # 解除禁言命令
             elif cmd == '/unmute':
                 if not self.check_permission(user_id, 'ban'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要管理员或主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('ban'), group_id)
                     return
                 await self.handle_unmute_command(user_id, parts, group_id)
             
             # 管理员用户管理命令（仅主人）
             elif cmd == '/manager':
                 if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 await self.handle_manager_command(user_id, parts, group_id, data)
+            
+            # 好友请求审批命令（仅主人）
+            elif cmd == '/friend':
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                await self.handle_friend_command(user_id, parts, group_id)
                 
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
@@ -1347,6 +1335,10 @@ class WebSocketAPI:
             sub_type = data.get('sub_type')
             if sub_type == 'poke':
                 await self.handle_poke(data)
+        elif notice_type == 'group_increase':
+            await self.handle_group_increase(data)
+        elif notice_type == 'group_decrease':
+            await self.handle_group_decrease(data)
         else:
             logger.warning(f"未处理的通知类型: {notice_type}")
     
@@ -1413,43 +1405,266 @@ class WebSocketAPI:
         except Exception as e:
             logger.error(f"处理戳一戳时出错: {e}", exc_info=True)
     
+    async def send_group_message(self, group_id: str, message: str):
+        """发送群聊消息（不带@）"""
+        try:
+            payload = {
+                "action": "send_group_msg",
+                "params": {
+                    "group_id": group_id,
+                    "message": message
+                }
+            }
+            await self.send(payload)
+        except Exception as e:
+            logger.error(f"发送群消息失败: {e}", exc_info=True)
     
-    def _extract_at_users_from_message(self, data: dict) -> List[str]:
-        """从消息数据中提取被@的用户ID列表（不包括机器人自己）"""
-        at_users = []
-        if not data:
-            return at_users
-        
-        self_id = data.get('self_id')
-        message_segments = data.get('message', [])
-        
-        for seg in message_segments:
-            if seg.get('type') == 'at':
-                at_qq = seg.get('data', {}).get('qq', '')
-                if at_qq and str(at_qq) != str(self_id):
-                    at_users.append(str(at_qq))
-        
-        return at_users
+    async def handle_group_increase(self, data):
+        """处理群成员增加通知（仅管理员群聊生效）"""
+        try:
+            group_id = data.get('group_id')
+            user_id = data.get('user_id')
+            operator_id = data.get('operator_id')
+            sub_type = data.get('sub_type', 'approve')
+            
+            # 检查是否为管理员群聊
+            is_admin_group = self.db.is_admin_group(str(group_id)) if group_id else False
+            if not is_admin_group:
+                return
+                   
+            # 根据 sub_type 生成不同的提示信息
+            if sub_type == 'approve':
+                # 通过批准加入
+                text_message = f"({user_id}) 欢迎加入群聊，请注意查看群公告哦~"
+            elif sub_type == 'invite':
+                # 被邀请加入
+                operator_name = str(operator_id)
+                try:
+                    if operator_id:
+                        operator_info = http_api.get_group_member_info(group_id, operator_id)
+                        if isinstance(operator_info, dict):
+                            operator_name = operator_info.get('card') or operator_info.get('nickname') or str(operator_id)
+                except Exception:
+                    pass
+                text_message = f"({user_id}) 被 {operator_name}({operator_id}) 邀请加入群聊，请注意查看群公告哦~"
+            else:
+                text_message = f"({user_id}) 加入了群聊，请注意查看群公告哦~"
+            
+            # 使用 send_reply 发送提示信息（会自动@用户）
+            await self.send_reply(str(user_id), text_message, group_id=str(group_id))
+            logger.info(f"[群成员增加] 群组: {group_id}, 用户: {user_id}, 类型: {sub_type}")
+        except Exception as e:
+            logger.error(f"处理群成员增加通知时出错: {e}", exc_info=True)
+    
+    async def handle_group_decrease(self, data):
+        """处理群成员减少通知（仅管理员群聊生效）"""
+        try:
+            group_id = data.get('group_id')
+            user_id = data.get('user_id')
+            sub_type = data.get('sub_type', 'leave')
+            
+            # 检查是否为管理员群聊
+            is_admin_group = self.db.is_admin_group(str(group_id)) if group_id else False
+            if not is_admin_group:
+                return
+            
+            # 获取用户信息
+            user_name = str(user_id)
+         
+            # 根据 sub_type 生成不同的提示信息
+            if sub_type == 'leave':
+                # 主动离开
+                message = f" {user_name} 离开了群聊，有缘再见~"
+                # 发送提示信息
+                await self.send_group_message(str(group_id), message)
+            logger.info(f"[群成员减少] 群组: {group_id}, 用户: {user_id}, 类型: {sub_type}")
+        except Exception as e:
+            logger.error(f"处理群成员减少通知时出错: {e}", exc_info=True)
+    
+    async def handle_request_message(self, data):
+        """处理请求消息（如加群请求、好友请求等）"""
+        try:
+            request_type = data.get('request_type')
+            
+            if request_type == 'group':
+                await self.handle_group_add_request(data)
+            elif request_type == 'friend':
+                await self.handle_friend_add_request(data)
+            else:
+                logger.warning(f"未处理的请求类型: {request_type}")
+        except Exception as e:
+            logger.error(f"处理请求消息时出错: {e}", exc_info=True)
+    
+    async def handle_group_add_request(self, data):
+        """处理加群请求：批准并设置群名片（仅管理员群聊生效）"""
+        try:
+            group_id = data.get('group_id')
+            user_id = data.get('user_id')
+            comment = data.get('comment', '')
+            flag = data.get('flag')
+            sub_type = data.get('sub_type', 'add')
+
+            logger.info(f"[加群请求] 群组: {group_id}, 用户: {user_id}, 验证消息: {comment}, 类型: {sub_type}")
+            
+            # 检查是否为管理员群聊，只有管理员群聊才处理加群请求
+            is_admin_group = self.db.is_admin_group(str(group_id)) if group_id else False
+            if not is_admin_group:
+                logger.info(f"⏭️ 跳过处理，群组 {group_id} 不是管理员群聊")
+                return
+            
+            # 检查账号黑名单，如果在账号黑名单中，直接拒绝（不通知主人）
+            if self.check_account_blacklist(str(user_id), str(group_id)):
+                approve = False
+                reason = '账号已被加入黑名单，无法加入群聊'
+                
+                logger.info(f"❌ 拒绝用户 {user_id} 加入群组 {group_id}，原因: {reason}")
+                
+                result = http_api.set_group_add_request(
+                    flag=flag,
+                    approve=approve,
+                    reason=reason
+                )
+                
+                if result.get('status') == 'ok' or result.get('retcode') == 0:
+                    logger.info(f"✅ 已拒绝账号黑名单用户 {user_id} 加入群组 {group_id}")
+                else:
+                    logger.warning(f"拒绝加群请求失败: {result}")
+                return
+            
+            # 如果验证消息为空，不处理
+            if not comment or not comment.strip():
+                logger.info(f"⏭️ 跳过处理，验证消息为空")
+                return
+            
+            # 自动同意加群请求
+            approve = True
+            reason = ''
+            
+            # 调用 API 批准加群请求
+            result = http_api.set_group_add_request(
+                flag=flag,
+                approve=approve,
+                reason=reason
+            )
+            
+            if result.get('status') == 'ok' or result.get('retcode') == 0:
+                logger.info(f"✅ 已同意用户 {user_id} 加入群组 {group_id}")
+                
+                # 从验证消息中提取群名片
+                card = tl.extract_card_from_comment(comment)
+                
+                if card:
+                    # 等待一小段时间确保用户已加入群
+                    await asyncio.sleep(1)
+                    
+                    # 设置群名片
+                    card_result = http_api.set_group_card(
+                        group_id=group_id,
+                        user_id=user_id,
+                        card=card
+                    )
+                    
+                    if card_result.get('status') == 'ok' or card_result.get('retcode') == 0:
+                        logger.info(f"✅ 已为用户 {user_id} 设置群名片: {card}")
+                    else:
+                        logger.warning(f"设置群名片失败: {card_result}")
+                else:
+                    logger.info(f"验证消息中未包含群名片，跳过设置")
+            else:
+                logger.warning(f"处理加群请求失败: {result}")
+        except Exception as e:
+            logger.error(f"处理加群请求时出错: {e}", exc_info=True)
+    
+    async def handle_friend_add_request(self, data):
+        """处理好友添加请求：检查账号黑名单，如果在黑名单中则拒绝，否则通知主人"""
+        try:
+            from datetime import datetime
+            
+            user_id = data.get('user_id')
+            comment = data.get('comment', '')
+            flag = data.get('flag')
+            
+            # 检查账号黑名单，如果在账号黑名单中，直接拒绝并通知主人
+            if self.check_account_blacklist(str(user_id)):
+                approve = False
+                reason = '账号已被加入黑名单，无法添加好友'
+                
+                logger.info(f"❌ 拒绝账号黑名单用户 {user_id} 的好友请求，原因: {reason}")
+                
+                result = http_api.set_friend_add_request(
+                    flag=flag,
+                    approve=approve,
+                    reason=reason
+                )
+                
+                if result.get('status') == 'ok' or result.get('retcode') == 0:
+                    logger.info(f"✅ 已拒绝账号黑名单用户 {user_id} 的好友请求")
+                    
+                    # 向主人发送通知
+                    current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    notification = f"""🚫 账号黑名单用户申请添加好友已被拒绝
+
+👤 用户QQ号：{user_id}
+💬 验证消息：{comment if comment else '（无验证消息）'}
+🕐 拒绝时间：{current_time}
+📝 拒绝原因：{reason}"""
+                    
+                    await self.send_reply(self.master_user_id, notification)
+                else:
+                    logger.warning(f"拒绝好友请求失败: {result}")
+                return
+            
+            # 获取当前时间
+            current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            
+            # 存储待审批的好友请求
+            self.pending_friend_requests[flag] = {
+                'user_id': str(user_id),
+                'comment': comment,
+                'time': current_time
+            }
+            
+            # 向主人发送通知
+            notification = f"""📨 收到好友添加请求
+
+👤 申请人QQ号：{user_id}
+💬 验证消息：{comment if comment else '（无验证消息）'}
+🕐 申请时间：{current_time}
+🏷️ 请求标识：{flag}
+
+使用以下命令审批：
+/friend approve {flag}  # 同意
+/friend reject {flag} [拒绝理由]  # 拒绝
+/friend list  # 查看所有待审批请求"""
+            
+            await self.send_reply(self.master_user_id, notification)
+            logger.info(f"[好友请求] 用户: {user_id}, 验证消息: {comment}, 已通知主人")
+        except Exception as e:
+            logger.error(f"处理好友请求时出错: {e}", exc_info=True)
     
     async def handle_blacklist_command(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
-        """处理黑名单命令（支持全局和群聊两种模式）"""
+        """处理黑名单命令（支持功能黑名单和账号黑名单）"""
         if len(parts) < 2:
-            help_text = """使用方法：/blacklist add/remove/list/check [global/group] <用户ID或@用户> [原因]
+            help_text = """使用方法：/blacklist add/remove/list/check [类型] [global/group] <用户ID或@用户> [原因]
 
-模式说明：
-- global（全局）：默认模式，在所有群聊和私聊中禁用
-- group（群聊）：仅在当前群聊中禁用（群聊中可用）
+黑名单类型说明：
+- function（功能黑名单）：默认类型，仅禁用功能，不影响加群和好友申请
+- account（账号黑名单）：拒绝加群和好友申请
+
+范围说明：
+- global（全局）：默认模式，在所有群聊和私聊中生效
+- group（群聊）：仅在当前群聊中生效（群聊中可用）
 
 示例：
-/blacklist add 123456 发布广告              # 添加到全局黑名单
-/blacklist add global 123456 发布广告       # 添加到全局黑名单
-/blacklist add group 123456 发布广告       # 添加到当前群聊黑名单
-/blacklist add @用户 发布广告              # 添加到全局黑名单（@用户）
-/blacklist remove 123456                   # 从全局黑名单移除
-/blacklist remove group 123456             # 从当前群聊黑名单移除
-/blacklist list                            # 查看全局黑名单
-/blacklist list group                      # 查看当前群聊黑名单
-/blacklist check 123456                    # 检查用户黑名单状态"""
+/blacklist add function 123456 发布广告              # 添加功能黑名单（默认）
+/blacklist add account 123456 恶意用户               # 添加账号黑名单
+/blacklist add function global 123456 发布广告      # 添加到全局功能黑名单
+/blacklist add account group 123456 恶意用户        # 添加到群聊账号黑名单
+/blacklist remove function 123456                   # 移除功能黑名单
+/blacklist remove account 123456                    # 移除账号黑名单
+/blacklist list function                            # 查看功能黑名单
+/blacklist list account                             # 查看账号黑名单
+/blacklist check 123456                             # 检查用户黑名单状态"""
             await self.send_reply(user_id, help_text, group_id)
             return
         
@@ -1458,34 +1673,47 @@ class WebSocketAPI:
         if action == 'add':
             target_user = None
             reason = "管理员添加"
+            blacklist_type = "function"  # 默认功能黑名单
             is_global = True  # 默认为全局黑名单
-            mode_index = 2  # 模式参数的位置
+            param_index = 2  # 参数开始位置
             
-            # 检查是否有模式参数（global/group）
+            # 解析黑名单类型和范围参数
             if len(parts) > 2:
-                mode_param = parts[2].lower()
-                if mode_param in ['global', 'group', 'local']:
-                    is_global = (mode_param == 'global')
-                    mode_index = 3  # 如果有模式参数，用户ID从第3个位置开始
+                param1 = parts[2].lower()
+                # 检查是否是黑名单类型
+                if param1 in ['function', 'account']:
+                    blacklist_type = param1
+                    param_index = 3
+                    # 检查下一个参数是否是范围
+                    if len(parts) > 3:
+                        param2 = parts[3].lower()
+                        if param2 in ['global', 'group']:
+                            is_global = (param2 == 'global')
+                            param_index = 4
+                # 检查是否是范围参数（向后兼容）
+                elif param1 in ['global', 'group']:
+                    is_global = (param1 == 'global')
+                    param_index = 3
             
             # 尝试从@消息中提取用户ID
             if data:
-                at_users = self._extract_at_users_from_message(data)
+                at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
                 if at_users:
-                    target_user = at_users[0]  # 使用第一个@的用户
-                    # 如果有额外参数，作为原因（跳过模式参数）
-                    if len(parts) > mode_index:
-                        reason = ' '.join(parts[mode_index:])
+                    target_user = at_users[0]
+                    # 如果有额外参数，作为原因
+                    if len(parts) > param_index:
+                        reason = ' '.join(parts[param_index:])
             
             # 如果没有从@中获取到，从命令参数中获取
             if not target_user:
-                if len(parts) < mode_index + 1:
-                    mode_text = "全局" if is_global else "群聊"
-                    await self.send_reply(user_id, f"请提供用户ID或@用户\n示例：/blacklist add {'global ' if is_global else 'group '}123456 [原因]\n示例：/blacklist add {'global ' if is_global else 'group '}@用户 [原因]", group_id)
+                if len(parts) < param_index + 1:
+                    type_text = "功能" if blacklist_type == "function" else "账号"
+                    scope_text = "全局" if is_global else "群聊"
+                    await self.send_reply(user_id, f"请提供用户ID或@用户\n示例：/blacklist add {blacklist_type} {scope_text} 123456 [原因]", group_id)
                     return
                 
-                target_user = parts[mode_index]
-                reason = ' '.join(parts[mode_index + 1:]) if len(parts) > mode_index + 1 else "管理员添加"
+                target_user = parts[param_index]
+                reason = ' '.join(parts[param_index + 1:]) if len(parts) > param_index + 1 else "管理员添加"
             
             # 确定目标群聊ID
             target_group_id = None if is_global else group_id
@@ -1495,52 +1723,65 @@ class WebSocketAPI:
                 await self.send_reply(user_id, "❌ 群聊黑名单模式只能在群聊中使用", group_id)
                 return
             
-            # 检查用户是否已经在对应类型的黑名单中
+            # 检查用户是否已经在对应类型和范围的黑名单中
             if is_global:
-                if self.content_filter.db.is_globally_blacklisted(target_user):
-                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在全局黑名单中", group_id)
+                if self.content_filter.db.is_globally_blacklisted(target_user, blacklist_type):
+                    type_text = "功能" if blacklist_type == "function" else "账号"
+                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在全局{type_text}黑名单中", group_id)
                     return
             else:
-                if self.content_filter.db.is_group_blacklisted(target_user, target_group_id):
-                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在当前群聊黑名单中", group_id)
+                if self.content_filter.db.is_group_blacklisted(target_user, target_group_id, blacklist_type):
+                    type_text = "功能" if blacklist_type == "function" else "账号"
+                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 已在当前群聊{type_text}黑名单中", group_id)
                     return
             
             try:
                 # 添加到对应类型的黑名单
-                self.content_filter.add_to_blacklist(target_user, target_group_id, reason, str(user_id))
-                mode_text = "全局" if is_global else "当前群聊"
-                scope_text = "所有群聊和私聊" if is_global else f"群聊 {group_id}"
-                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 添加到{mode_text}黑名单\n原因：{reason}\n注意：该用户将在{scope_text}中禁用所有功能", group_id)
-                logger.info(f"用户 {user_id} 将用户 {target_user} 添加到{mode_text}黑名单，原因：{reason}")
+                self.content_filter.add_to_blacklist(target_user, target_group_id, reason, str(user_id), blacklist_type)
+                type_text = "功能" if blacklist_type == "function" else "账号"
+                scope_text = "全局" if is_global else f"群聊 {group_id}"
+                effect_text = "禁用所有功能" if blacklist_type == "function" else "拒绝加群和好友申请"
+                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 添加到{scope_text}{type_text}黑名单\n原因：{reason}\n效果：{effect_text}", group_id)
+                logger.info(f"用户 {user_id} 将用户 {target_user} 添加到{scope_text}{type_text}黑名单，原因：{reason}")
             except Exception as e:
                 logger.error(f"添加黑名单失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 添加黑名单失败：{e}", group_id)
             
         elif action == 'remove':
             target_user = None
-            is_global = True  # 默认为全局黑名单
-            mode_index = 2  # 模式参数的位置
+            blacklist_type = None  # None 表示移除所有类型
+            is_global = True
+            param_index = 2
             
-            # 检查是否有模式参数（global/group）
+            # 解析黑名单类型和范围参数
             if len(parts) > 2:
-                mode_param = parts[2].lower()
-                if mode_param in ['global', 'group', 'local']:
-                    is_global = (mode_param == 'global')
-                    mode_index = 3  # 如果有模式参数，用户ID从第3个位置开始
+                param1 = parts[2].lower()
+                if param1 in ['function', 'account']:
+                    blacklist_type = param1
+                    param_index = 3
+                    if len(parts) > 3:
+                        param2 = parts[3].lower()
+                        if param2 in ['global', 'group']:
+                            is_global = (param2 == 'global')
+                            param_index = 4
+                elif param1 in ['global', 'group']:
+                    is_global = (param1 == 'global')
+                    param_index = 3
             
             # 尝试从@消息中提取用户ID
             if data:
-                at_users = self._extract_at_users_from_message(data)
+                at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
                 if at_users:
-                    target_user = at_users[0]  # 使用第一个@的用户
+                    target_user = at_users[0]
             
             # 如果没有从@中获取到，从命令参数中获取
             if not target_user:
-                if len(parts) < mode_index + 1:
-                    await self.send_reply(user_id, f"请提供用户ID或@用户\n示例：/blacklist remove {'global ' if is_global else 'group '}123456\n示例：/blacklist remove {'global ' if is_global else 'group '}@用户", group_id)
+                if len(parts) < param_index + 1:
+                    type_text = f"{blacklist_type} " if blacklist_type else ""
+                    scope_text = "global " if is_global else "group "
+                    await self.send_reply(user_id, f"请提供用户ID或@用户\n示例：/blacklist remove {type_text}{scope_text}123456", group_id)
                     return
-                
-                target_user = parts[mode_index]
+                target_user = parts[param_index]
             
             # 确定目标群聊ID
             target_group_id = None if is_global else group_id
@@ -1551,33 +1792,57 @@ class WebSocketAPI:
                 return
             
             # 检查用户是否在对应类型的黑名单中
-            if is_global:
-                if not self.content_filter.db.is_globally_blacklisted(target_user):
-                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在全局黑名单中", group_id)
-                    return
+            if blacklist_type:
+                if is_global:
+                    if not self.content_filter.db.is_globally_blacklisted(target_user, blacklist_type):
+                        type_text = "功能" if blacklist_type == "function" else "账号"
+                        await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在全局{type_text}黑名单中", group_id)
+                        return
+                else:
+                    if not self.content_filter.db.is_group_blacklisted(target_user, target_group_id, blacklist_type):
+                        type_text = "功能" if blacklist_type == "function" else "账号"
+                        await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在当前群聊{type_text}黑名单中", group_id)
+                        return
             else:
-                if not self.content_filter.db.is_group_blacklisted(target_user, target_group_id):
-                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在当前群聊黑名单中", group_id)
+                # 检查是否在任何类型的黑名单中
+                is_in_function = is_global and self.content_filter.db.is_globally_blacklisted(target_user, 'function') or (not is_global and self.content_filter.db.is_group_blacklisted(target_user, target_group_id, 'function'))
+                is_in_account = is_global and self.content_filter.db.is_globally_blacklisted(target_user, 'account') or (not is_global and self.content_filter.db.is_group_blacklisted(target_user, target_group_id, 'account'))
+                if not is_in_function and not is_in_account:
+                    scope_text = "全局" if is_global else "当前群聊"
+                    await self.send_reply(user_id, f"⚠️ 用户 {target_user} 不在{scope_text}黑名单中", group_id)
                     return
             
             try:
                 # 从对应类型的黑名单移除
-                self.content_filter.remove_from_blacklist(target_user, target_group_id)
-                mode_text = "全局" if is_global else "当前群聊"
-                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 从{mode_text}黑名单移除", group_id)
-                logger.info(f"用户 {user_id} 将用户 {target_user} 从{mode_text}黑名单移除")
+                self.content_filter.remove_from_blacklist(target_user, target_group_id, blacklist_type)
+                type_text = f"{'功能' if blacklist_type == 'function' else '账号' if blacklist_type == 'account' else ''}黑名单" if blacklist_type else "黑名单"
+                scope_text = "全局" if is_global else f"群聊 {group_id}"
+                await self.send_reply(user_id, f"✅ 已将用户 {target_user} 从{scope_text}{type_text}移除", group_id)
+                logger.info(f"用户 {user_id} 将用户 {target_user} 从{scope_text}{type_text}移除")
             except Exception as e:
                 logger.error(f"移除黑名单失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 移除黑名单失败：{e}", group_id)
             
         elif action == 'list':
             try:
-                # 检查是否有模式参数
+                blacklist_type = None  # None 表示列出所有类型
                 is_global = True
+                param_index = 2
+                
+                # 解析参数
                 if len(parts) > 2:
-                    mode_param = parts[2].lower()
-                    if mode_param == 'group' or mode_param == 'local':
-                        is_global = False
+                    param1 = parts[2].lower()
+                    if param1 in ['function', 'account']:
+                        blacklist_type = param1
+                        param_index = 3
+                        if len(parts) > 3:
+                            param2 = parts[3].lower()
+                            if param2 in ['global', 'group']:
+                                is_global = (param2 == 'global')
+                                param_index = 4
+                    elif param1 in ['global', 'group']:
+                        is_global = (param1 == 'global')
+                        param_index = 3
                 
                 # 确定目标群聊ID
                 target_group_id = None if is_global else group_id
@@ -1588,13 +1853,15 @@ class WebSocketAPI:
                     return
                 
                 # 获取对应类型的黑名单列表
-                blacklist = self.content_filter.get_blacklist(target_group_id)
-                mode_text = "全局" if is_global else f"群聊 {group_id}"
+                blacklist = self.content_filter.get_blacklist(target_group_id, blacklist_type)
+                type_text = f"{'功能' if blacklist_type == 'function' else '账号' if blacklist_type == 'account' else ''}" if blacklist_type else ""
+                scope_text = "全局" if is_global else f"群聊 {group_id}"
                 
                 if blacklist:
-                    blacklist_text = f"🚫 {mode_text}黑名单用户列表（共{len(blacklist)}人）：\n"
+                    blacklist_text = f"🚫 {scope_text}{type_text}黑名单用户列表（共{len(blacklist)}人）：\n"
                     for i, user in enumerate(blacklist[:15], 1):  # 最多显示15个
                         blacklist_text += f"{i}. 用户ID: {user['user_id']}\n"
+                        blacklist_text += f"   类型: {'功能' if user.get('blacklist_type') == 'function' else '账号' if user.get('blacklist_type') == 'account' else '未知'}\n"
                         blacklist_text += f"   原因: {user['reason']}\n"
                         if user.get('added_by'):
                             blacklist_text += f"   添加者: {user['added_by']}\n"
@@ -1605,7 +1872,7 @@ class WebSocketAPI:
                     if len(blacklist) > 15:
                         blacklist_text += f"... 还有 {len(blacklist) - 15} 个用户未显示"
                 else:
-                    blacklist_text = f"📋 {mode_text}黑名单为空喵~"
+                    blacklist_text = f"📋 {scope_text}{type_text}黑名单为空喵~"
                 
                 await self.send_reply(user_id, blacklist_text, group_id)
             except Exception as e:
@@ -1617,7 +1884,7 @@ class WebSocketAPI:
             
             # 尝试从@消息中提取用户ID
             if data:
-                at_users = self._extract_at_users_from_message(data)
+                at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
                 if at_users:
                     target_user = at_users[0]  # 使用第一个@的用户
             
@@ -1632,45 +1899,59 @@ class WebSocketAPI:
             try:
                 check_text = f"🔍 用户 {target_user} 黑名单状态：\n\n"
                 
-                # 检查全局黑名单
-                is_global_blacklisted = self.content_filter.db.is_globally_blacklisted(target_user)
-                if is_global_blacklisted:
-                    global_blacklist = self.content_filter.get_blacklist(None)
-                    global_info = next((u for u in global_blacklist if u['user_id'] == target_user), None)
-                    if global_info:
-                        check_text += "⚠️ 全局黑名单：是\n"
-                        check_text += f"   原因: {global_info.get('reason', '未设置')}\n"
-                        if global_info.get('added_by'):
-                            check_text += f"   添加者: {global_info['added_by']}\n"
-                        if global_info.get('created_at'):
-                            check_text += f"   时间: {global_info['created_at']}\n"
-                    else:
-                        check_text += "⚠️ 全局黑名单：是\n"
+                # 检查全局功能黑名单和账号黑名单
+                is_global_function = self.content_filter.db.is_globally_blacklisted(target_user, 'function')
+                is_global_account = self.content_filter.db.is_globally_blacklisted(target_user, 'account')
+                
+                check_text += "🌐 全局黑名单：\n"
+                if is_global_function:
+                    global_function_list = self.content_filter.get_blacklist(None, 'function')
+                    global_function_info = next((u for u in global_function_list if u['user_id'] == target_user), None)
+                    if global_function_info:
+                        check_text += "  ⚠️ 功能黑名单：是\n"
+                        check_text += f"     原因: {global_function_info.get('reason', '未设置')}\n"
                 else:
-                    check_text += "✅ 全局黑名单：否\n"
+                    check_text += "  ✅ 功能黑名单：否\n"
+                
+                if is_global_account:
+                    global_account_list = self.content_filter.get_blacklist(None, 'account')
+                    global_account_info = next((u for u in global_account_list if u['user_id'] == target_user), None)
+                    if global_account_info:
+                        check_text += "  ⚠️ 账号黑名单：是\n"
+                        check_text += f"     原因: {global_account_info.get('reason', '未设置')}\n"
+                else:
+                    check_text += "  ✅ 账号黑名单：否\n"
                 
                 # 检查群聊黑名单（如果提供了群聊ID）
                 if group_id:
-                    check_text += "\n"
-                    is_group_blacklisted = self.content_filter.db.is_group_blacklisted(target_user, group_id)
-                    if is_group_blacklisted:
-                        group_blacklist = self.content_filter.get_blacklist(group_id)
-                        group_info = next((u for u in group_blacklist if u['user_id'] == target_user), None)
-                        if group_info:
-                            check_text += f"⚠️ 群聊 {group_id} 黑名单：是\n"
-                            check_text += f"   原因: {group_info.get('reason', '未设置')}\n"
-                            if group_info.get('added_by'):
-                                check_text += f"   添加者: {group_info['added_by']}\n"
-                            if group_info.get('created_at'):
-                                check_text += f"   时间: {group_info['created_at']}\n"
-                        else:
-                            check_text += f"⚠️ 群聊 {group_id} 黑名单：是\n"
+                    check_text += f"\n💬 群聊 {group_id} 黑名单：\n"
+                    is_group_function = self.content_filter.db.is_group_blacklisted(target_user, group_id, 'function')
+                    is_group_account = self.content_filter.db.is_group_blacklisted(target_user, group_id, 'account')
+                    
+                    if is_group_function:
+                        group_function_list = self.content_filter.get_blacklist(group_id, 'function')
+                        group_function_info = next((u for u in group_function_list if u['user_id'] == target_user), None)
+                        if group_function_info:
+                            check_text += "  ⚠️ 功能黑名单：是\n"
+                            check_text += f"     原因: {group_function_info.get('reason', '未设置')}\n"
                     else:
-                        check_text += f"✅ 群聊 {group_id} 黑名单：否\n"
+                        check_text += "  ✅ 功能黑名单：否\n"
+                    
+                    if is_group_account:
+                        group_account_list = self.content_filter.get_blacklist(group_id, 'account')
+                        group_account_info = next((u for u in group_account_list if u['user_id'] == target_user), None)
+                        if group_account_info:
+                            check_text += "  ⚠️ 账号黑名单：是\n"
+                            check_text += f"     原因: {group_account_info.get('reason', '未设置')}\n"
+                    else:
+                        check_text += "  ✅ 账号黑名单：否\n"
                 
-                # 总结
-                is_blacklisted = self.content_filter.check_user_blacklist(target_user, group_id)
-                check_text += f"\n📊 综合状态: {'⚠️ 在黑名单中' if is_blacklisted else '✅ 不在黑名单中'}"
+                # 综合状态
+                is_function_blacklisted = self.content_filter.check_function_blacklist(target_user, group_id)
+                is_account_blacklisted = self.content_filter.check_account_blacklist(target_user, group_id)
+                check_text += f"\n📊 综合状态:\n"
+                check_text += f"  功能黑名单: {'⚠️ 是（禁用功能）' if is_function_blacklisted else '✅ 否'}\n"
+                check_text += f"  账号黑名单: {'⚠️ 是（拒绝加群和好友）' if is_account_blacklisted else '✅ 否'}"
                 
                 await self.send_reply(user_id, check_text, group_id)
             except Exception as e:
@@ -1760,12 +2041,17 @@ class WebSocketAPI:
                 
         elif action == 'current':
             current_persona = self.model_api.get_current_persona()
-            await self.send_reply(user_id, f"当前AI人格：{current_persona}", group_id)
+            # 构建显示信息
+            info_lines = [f"当前AI人格：{current_persona}"]
+            info_lines.append(f"当前AI音色：{self.voice_character}")
+            info_lines.append(f"回复模式：{self.reply_mode}")
+            info_text = "\n".join(info_lines)
+            await self.send_reply(user_id, info_text, group_id)
 
         elif action == 'character':
             # 仅主人可查看/切换AI语音音色
             if not self.check_permission(user_id, 'master'):
-                await self.send_reply(user_id, "❌ 权限不足，需要主人权限", group_id)
+                await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                 return
             if len(parts) < 3:
                 await self.send_reply(user_id, f"当前AI语音音色：{self.voice_character}\n用法：/persona character <音色名>", group_id)
@@ -1837,7 +2123,7 @@ class WebSocketAPI:
             # 检查权限，普通用户只能查看部分帮助
             if category in ['persona', 'trigger', 'group', 'admin', 'manager']:
                 if not is_master:
-                    await self.send_reply(user_id, f"❌ 权限不足，此命令需要主人权限\n使用 /help permission 查看权限说明", group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
             
             if category == 'session':
@@ -2625,7 +2911,7 @@ class WebSocketAPI:
             
             # 尝试从@消息中提取用户ID
             if data:
-                at_users = self._extract_at_users_from_message(data)
+                at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
                 if at_users:
                     target_user = at_users[0]
             
@@ -2656,7 +2942,7 @@ class WebSocketAPI:
             
             # 尝试从@消息中提取用户ID
             if data:
-                at_users = self._extract_at_users_from_message(data)
+                at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
                 if at_users:
                     target_user = at_users[0]
             
@@ -2711,7 +2997,7 @@ class WebSocketAPI:
             
             # 尝试从@消息中提取用户ID
             if data:
-                at_users = self._extract_at_users_from_message(data)
+                at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
                 if at_users:
                     target_user = at_users[0]
             
@@ -2738,3 +3024,80 @@ class WebSocketAPI:
         
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list/check\n示例：/manager add @用户", group_id)
+    
+    async def handle_friend_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理好友请求审批命令（仅主人可用）"""
+        try:
+            if len(parts) < 2:
+                await self.send_reply(user_id, "使用方法：/friend approve/reject/list <flag> [拒绝理由]", group_id)
+                return
+            
+            action = parts[1].lower()
+            
+            if action == 'list':
+                # 查看所有待审批的好友请求
+                if not self.pending_friend_requests:
+                    await self.send_reply(user_id, "📋 当前没有待审批的好友请求", group_id)
+                    return
+                
+                result_text = f"📋 待审批的好友请求（共{len(self.pending_friend_requests)}个）：\n\n"
+                for i, (flag, request_info) in enumerate(self.pending_friend_requests.items(), 1):
+                    result_text += f"{i}. QQ号：{request_info['user_id']}\n"
+                    result_text += f"   验证消息：{request_info['comment'] if request_info['comment'] else '（无）'}\n"
+                    result_text += f"   申请时间：{request_info['time']}\n"
+                    result_text += f"   标识：{flag}\n\n"
+                
+                await self.send_reply(user_id, result_text.strip(), group_id)
+                
+            elif action == 'approve':
+                # 同意好友请求
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "使用方法：/friend approve <flag>", group_id)
+                    return
+                
+                flag = parts[2]
+                if flag not in self.pending_friend_requests:
+                    await self.send_reply(user_id, f"❌ 未找到标识为 {flag} 的好友请求", group_id)
+                    return
+                
+                request_info = self.pending_friend_requests[flag]
+                result = http_api.set_friend_add_request(flag=flag, approve=True, reason='')
+                
+                if result.get('status') == 'ok' or result.get('retcode') == 0:
+                    # 删除已处理的请求
+                    del self.pending_friend_requests[flag]
+                    await self.send_reply(user_id, f"✅ 已同意用户 {request_info['user_id']} 的好友请求", group_id)
+                    logger.info(f"✅ 已同意用户 {request_info['user_id']} 添加好友")
+                else:
+                    await self.send_reply(user_id, f"❌ 处理好友请求失败: {result}", group_id)
+                    logger.warning(f"处理好友请求失败: {result}")
+                    
+            elif action == 'reject':
+                # 拒绝好友请求
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "使用方法：/friend reject <flag> [拒绝理由]", group_id)
+                    return
+                
+                flag = parts[2]
+                reason = ' '.join(parts[3:]) if len(parts) > 3 else '已拒绝'
+                
+                if flag not in self.pending_friend_requests:
+                    await self.send_reply(user_id, f"❌ 未找到标识为 {flag} 的好友请求", group_id)
+                    return
+                
+                request_info = self.pending_friend_requests[flag]
+                result = http_api.set_friend_add_request(flag=flag, approve=False, reason=reason)
+                
+                if result.get('status') == 'ok' or result.get('retcode') == 0:
+                    # 删除已处理的请求
+                    del self.pending_friend_requests[flag]
+                    await self.send_reply(user_id, f"❌ 已拒绝用户 {request_info['user_id']} 的好友请求，理由：{reason}", group_id)
+                    logger.info(f"❌ 已拒绝用户 {request_info['user_id']} 添加好友，理由：{reason}")
+                else:
+                    await self.send_reply(user_id, f"❌ 处理好友请求失败: {result}", group_id)
+                    logger.warning(f"处理好友请求失败: {result}")
+            else:
+                await self.send_reply(user_id, "使用方法：/friend approve/reject/list <flag> [拒绝理由]", group_id)
+        except Exception as e:
+            logger.error(f"处理好友审批命令时出错: {e}", exc_info=True)
+            await self.send_reply(user_id, "❌ 处理命令时出错，请稍后再试", group_id)
