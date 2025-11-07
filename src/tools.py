@@ -121,6 +121,9 @@ def extract_card_from_comment(comment: str) -> str:
     格式: <群名片> <其他内容>
     分隔符可能是: 空格、逗号、/、。、|
     
+    如果验证消息包含换行符，则忽略换行符之前的内容（通常为问题），
+    只从换行符之后的内容中提取群名片（通常为答案）。
+    
     Args:
         comment: 验证消息
     
@@ -133,10 +136,41 @@ def extract_card_from_comment(comment: str) -> str:
     # 去除首尾空白
     comment = comment.strip()
     
+    # 如果包含换行符，忽略换行符之前的内容（问题部分），只处理换行符之后的内容（答案部分）
+    if '\n' in comment:
+        # 找到最后一个换行符，取换行符之后的内容
+        # 如果有多个换行符，取最后一个换行符之后的内容
+        parts = comment.split('\n')
+        # 取最后一部分（答案部分）
+        answer_part = parts[-1].strip()
+        
+        if not answer_part:
+            return ''
+        
+        # 去除"答案："、"答："等常见前缀
+        answer_part = re.sub(r'^[答案答：:]\s*', '', answer_part)
+        answer_part = answer_part.strip()
+        
+        if not answer_part:
+            return ''
+        
+        # 从答案部分提取群名片（提取第一个部分，以空格、逗号等分隔）
+        pattern = r'^([^\s,/\。|\t]+)'
+        match = re.match(pattern, answer_part)
+        
+        if match:
+            card = match.group(1).strip()
+            if card:
+                return card
+        
+        # 如果没有匹配到，返回答案部分的第一部分（去除前缀后）
+        return answer_part.split()[0] if answer_part.split() else ''
+    
+    # 如果没有换行符，按原来的逻辑处理
     # 使用正则表达式匹配第一个部分（群名片）
-    # 分隔符：空格、逗号、/、。、|、换行、制表符
+    # 分隔符：空格、逗号、/、。、|、制表符
     # 匹配模式：提取第一个非分隔符的连续字符
-    pattern = r'^([^\s,/\。|\n\t]+)'
+    pattern = r'^([^\s,/\。|\t]+)'
     match = re.match(pattern, comment)
     
     if match:
