@@ -7,6 +7,7 @@ import os
 import asyncio
 import random
 import base64
+import requests
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import model_api as model_api
@@ -52,23 +53,50 @@ class WebSocketAPI:
         self.voice_character = 'lucy-voice-suxinjiejie'
         # 待审批的好友请求 {flag: {'user_id': str, 'comment': str, 'time': str}}
         self.pending_friend_requests = {}
-        self._initialize_all_group_cards()
+        self._cards_initialized = False  # 标记群名片是否已初始化
+        self._cards_init_success = False  # 标记群名片初始化是否成功（返回了非空字典）
+        # 延迟初始化群名片，在首次使用时初始化（如果初始化失败，会在使用时重试）
+        try:
+            self._initialize_all_group_cards()
+        except Exception:
+            pass
         logger.info("✅ WebSocketAPI 初始化完成")
     
     def _initialize_all_group_cards(self):
         """初始化所有群的群名片"""
         try:
             group_cards = http_api.initialize_group_cards()
-            self.bot_cards.update(group_cards)
-        except Exception as e:
-            logger.error(f"❌ 群名片初始化失败: {e}")
+            if group_cards:
+                self.bot_cards.update(group_cards)
+                self._cards_initialized = True
+                self._cards_init_success = True  # 标记为成功初始化
+            else:
+                self._cards_initialized = True  # 标记为已尝试
+                self._cards_init_success = False  # 标记为未成功
+        except Exception:
+            self._cards_initialized = True  # 标记为已尝试
+            self._cards_init_success = False  # 标记为未成功
     
     def get_bot_card(self, group_id: str = None) -> str:
         """获取指定群的机器人群名片"""
+        # 如果还没有初始化过，先尝试初始化
+        if not self._cards_initialized:
+            try:
+                self._initialize_all_group_cards()
+            except Exception:
+                pass
+        
         if group_id:
             if group_id not in self.bot_cards:
-                self.update_bot_card(group_id)
-            return self.bot_cards[group_id]
+                # 如果初始化成功（返回了非空字典），对于不在字典中的群，直接使用默认群名片
+                # 如果初始化失败或返回空字典，尝试动态更新
+                if not self._cards_init_success:
+                    # 初始化未成功，尝试动态更新
+                    self.update_bot_card(group_id)
+                else:
+                    # 初始化成功但该群不在字典中（可能是新加入的群），使用默认群名片
+                    self.bot_cards[group_id] = self.default_bot_card
+            return self.bot_cards.get(group_id, self.default_bot_card)
         return self.default_bot_card
     
     def update_bot_card(self, group_id: str = None):
@@ -1193,6 +1221,10 @@ class WebSocketAPI:
                     await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
                 await self.handle_friend_command(user_id, parts, group_id)
+            
+            # 领取礼包命令
+            elif cmd == '/gift':
+                await self.handle_gift_command(user_id, parts, group_id)
                 
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
@@ -2078,6 +2110,7 @@ class WebSocketAPI:
 /help session    - 会话管理命令
 /help draw       - 绘图命令
 /help donate     - 打赏命令
+/help gift       - 礼包领取命令
 /help permission - 权限系统说明"""
             
             if is_admin:
@@ -2224,6 +2257,76 @@ class WebSocketAPI:
 /donate
 /打赏"""
                 
+            elif category == 'gift':
+                user_level = self.db.get_user_level(str(user_id))
+                is_admin = user_level in ['master', 'admin']
+                
+                help_text = """🎁 礼包领取命令（所有用户可用）：
+
+/gift help                  # 查看如何获取URL（显示教程图片）
+/gift bind <url> [备注]     # 绑定礼包URL（输入index URL会自动转换为gift URL保存）
+/gift unbind <编号|url>     # 解绑指定URL（可使用编号或完整URL，或使用 all 解绑所有）
+/gift list                  # 查看已绑定的URL列表（管理员/主人可看到URL，普通用户仅显示编号）
+/gift claim <url>           # 领取指定URL的礼包
+/gift claimall              # 批量领取所有已绑定的礼包"""
+                
+                if is_admin:
+                    help_text += """
+
+👑 管理员/主人专用命令：
+/gift generate [数量]  # 批量生成并自动绑定礼包URL（使用自己的user_id）
+                       # openid格式：user_id + 时间戳（毫秒）+ 序号
+                       # 生成后会自动绑定到当前账号，无需手动绑定"""
+                
+                help_text += """
+
+💡 使用说明：
+1. 使用 /gift help 查看如何获取URL的教程图片
+2. 从微信小程序中复制完整的礼包URL（包含openid参数，可以是index URL，会自动转换为gift URL保存）
+3. 使用 /gift bind 绑定URL，可以添加备注方便识别
+4. 使用 /gift list 查看已绑定的URL列表（通过编号识别）
+5. 使用 /gift claimall 批量领取所有已绑定的礼包"""
+                
+                if is_admin:
+                    help_text += """
+6. 管理员可以使用 /gift generate 批量生成礼包URL（使用自己的user_id，openid = user_id + 时间戳），生成后会自动绑定到当前账号"""
+                
+                user_level_for_help = self.db.get_user_level(str(user_id))
+                is_master_for_help = user_level_for_help == 'master'
+                if is_master_for_help:
+                    help_text += """
+7. 主人可以使用 /gift getall 批量领取所有用户绑定的礼包URL
+8. 主人可以使用 /gift alllist 展示所有用户绑定的URL列表（包含添加者信息）
+9. 主人可以使用 /gift delete <url> 删除指定URL的绑定（不验证user_id，可删除任何用户的绑定）"""
+                
+                help_text += """
+
+💡 示例：
+/gift help                                    # 查看教程
+/gift bind http://meishi.wechat.123u.com/meishi/index?openid=1529182125 主账号
+/gift list                                    # 查看绑定列表
+/gift claimall                                # 批量领取自己的所有礼包
+/gift unbind 1                                # 根据编号解绑
+/gift unbind all                              # 解绑所有"""
+                
+                if is_admin:
+                    help_text += """
+/gift generate 10                             # 为自己生成10个礼包URL"""
+                
+                if is_master_for_help:
+                    help_text += """
+/gift getall                                  # 领取所有用户绑定的礼包（仅主人）
+/gift alllist                                 # 展示所有用户绑定的URL列表（仅主人，包含添加者信息）
+/gift delete <url>                            # 删除指定URL的绑定（仅主人，不验证user_id）"""
+                
+                help_text += """
+
+💡 注意事项：
+- 普通用户查看列表时不显示URL（防止信息泄露）
+- 管理员和主人可以查看完整URL
+- 可以通过编号管理绑定的URL
+- 批量领取时会显示统计信息（成功、已领取、失败数量）"""
+                
             elif category == 'group':
                 help_text = """👥 群聊统一会话命令：
 
@@ -2368,6 +2471,10 @@ class WebSocketAPI:
 💝 打赏：
 /donate /打赏
 
+🎁 礼包领取：
+/gift help/bind/unbind/list/claim/claimall
+/gift getall/alllist (仅主人)
+
 💡 使用 /help <分类> 查看详细说明"""
                 elif is_admin:
                     help_text = """📋 管理员可用命令列表：
@@ -2393,6 +2500,9 @@ class WebSocketAPI:
 💝 打赏：
 /donate /打赏
 
+🎁 礼包领取：
+/gift help/bind/unbind/list/claim/claimall
+
 💡 使用 /help <分类> 查看详细说明"""
                 else:
                     help_text = """📋 所有用户可用命令列表：
@@ -2405,6 +2515,9 @@ class WebSocketAPI:
 
 💝 打赏：
 /donate /打赏
+
+🎁 礼包领取：
+/gift help/bind/unbind/list/claim/claimall
 
 💡 使用 /help <分类> 查看详细说明"""
                 
@@ -2564,7 +2677,6 @@ class WebSocketAPI:
                 self._initialize_all_group_cards()
                 await self.send_reply(user_id, f"✅ 群名片重新初始化完成，共加载 {len(self.bot_cards)} 个群", group_id)
             except Exception as e:
-                logger.error(f"❌ 群名片初始化失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 群名片初始化失败: {e}", group_id)
                 
         else:
@@ -3100,4 +3212,508 @@ class WebSocketAPI:
                 await self.send_reply(user_id, "使用方法：/friend approve/reject/list <flag> [拒绝理由]", group_id)
         except Exception as e:
             logger.error(f"处理好友审批命令时出错: {e}", exc_info=True)
+            await self.send_reply(user_id, "❌ 处理命令时出错，请稍后再试", group_id)
+    
+    async def handle_gift_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理领取礼包命令"""
+        try:
+            # 检查权限（管理员和主人专用命令）
+            user_level = self.db.get_user_level(str(user_id))
+            is_admin = user_level in ['master', 'admin']
+            
+            if len(parts) < 2:
+                help_text = """使用方法：/gift <操作> [参数]
+
+操作：
+  help                 # 查看如何获取URL（显示教程图片）
+  bind <url> [备注]    # 绑定礼包URL（输入index URL会自动转换为gift URL保存）
+  unbind <编号|起始-结束|url>  # 解绑指定URL（可使用编号、编号范围如1-5，或完整URL，或使用 all 解绑所有）
+  list                 # 查看已绑定的URL列表（显示编号）
+  claim <url>          # 领取指定URL的礼包
+  claimall             # 批量领取所有已绑定的礼包"""
+                
+                if is_admin:
+                    help_text += """
+  generate [数量]  # 批量生成并自动绑定礼包URL（管理员/主人，使用自己的user_id）"""
+                
+                user_level = self.db.get_user_level(str(user_id))
+                is_master = user_level == 'master'
+                if is_master:
+                    help_text += """
+  getall          # 领取所有用户绑定的礼包URL（仅主人）
+  alllist         # 展示所有用户绑定的URL列表（仅主人，包含添加者信息）
+  delete <url>    # 删除指定URL的绑定（仅主人，不验证user_id）"""
+                
+                help_text += """
+
+示例：
+  /gift help                  # 查看如何获取URL
+  /gift bind http://meishi.wechat.123u.com/meishi/index?openid=1529182125 主账号
+  /gift list                  # 查看绑定列表（会显示编号）
+  /gift claim http://meishi.wechat.123u.com/meishi/gift?openid=1529182125
+  /gift claimall              # 批量领取自己的所有礼包
+  /gift unbind 1              # 根据编号解绑
+  /gift unbind 1-5            # 批量解绑编号1到5
+  /gift unbind all            # 解绑所有"""
+                
+                if is_admin:
+                    help_text += """
+  /gift generate 10           # 为自己生成10个礼包URL"""
+                
+                if is_master:
+                    help_text += """
+  /gift getall                # 领取所有用户绑定的礼包（仅主人）
+  /gift alllist               # 展示所有用户绑定的URL列表（仅主人，包含添加者信息）
+  /gift delete <url>          # 删除指定URL的绑定（仅主人，不验证user_id）"""
+                
+                await self.send_reply(user_id, help_text, group_id)
+                return
+            
+            action = parts[1].lower()
+            
+            # 管理员专用命令
+            if action == 'generate':
+                if not is_admin:
+                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
+                    return
+                
+                # 批量生成礼包URL（使用发送命令的用户ID）
+                try:
+                    # 数量参数：如果提供了参数，使用它；否则默认为1
+                    if len(parts) > 2:
+                        count = int(parts[2].strip())
+                    else:
+                        count = 1
+                    
+                    if count <= 0 or count > 100:
+                        await self.send_reply(user_id, "❌ 生成数量必须在1-100之间", group_id)
+                        return
+                    
+                    import time
+                    import re
+                    index_base_url = "http://meishi.wechat.123u.com/meishi/index"  # 获取序列号的URL
+                    gift_base_url = "http://meishi.wechat.123u.com/meishi/gift"  # 领取礼包的URL
+                    target_user_id = str(user_id)  # 使用发送命令的用户ID
+                    generated_data = []  # 存储 (gift_url, sequence_code) 元组
+                    bind_success_count = 0
+                    bind_failed_count = 0
+                    
+                    for i in range(count):
+                        # 生成openid：时间戳（精确到毫秒）+ 序号
+                        timestamp = int(time.time() * 1000)  # 毫秒时间戳
+                        openid = f"{timestamp}{i}"
+                        
+                        # 使用 index URL 获取序列号
+                        index_url = f"{index_base_url}?openid={openid}"
+                        # 使用 gift URL 用于领取（绑定到数据库）
+                        gift_url = f"{gift_base_url}?openid={openid}"
+                        
+                        # 访问 index URL 并解析HTML获取序列号
+                        sequence_code = None
+                        try:
+                            response = requests.get(index_url, timeout=10)
+                            if response.status_code == 200:
+                                html_content = response.text
+                                # 使用正则表达式提取序列号（只匹配大写字母和数字的组合，排除中文）
+                                # 匹配 <span style="color: red;">序列号</span>，但序列号只包含大写字母和数字
+                                # 排除中文和其他字符，只匹配类似 WXBINDXT5MSJ 的格式
+                                match = re.search(r'<span[^>]*style="color:\s*red[^"]*"[^>]*>([A-Z0-9]{8,})</span>', html_content)
+                                if match:
+                                    sequence_code = match.group(1).strip()
+                                else:
+                                    # 尝试其他可能的格式：在span标签中查找大写字母和数字的组合
+                                    match = re.search(r'<span[^>]*>([A-Z0-9]{8,})</span>', html_content)
+                                    if match:
+                                        sequence_code = match.group(1).strip()
+                        except Exception as e:
+                            logger.warning(f"访问URL失败或解析失败: {index_url}, 错误: {e}")
+                        
+                        # 只有解析成功时才自动绑定 gift URL 到当前账号
+                        if sequence_code:
+                            note = f"自动生成_{i+1}"
+                            bind_success = self.db.add_gift_binding(target_user_id, gift_url, note)
+                            if bind_success:
+                                bind_success_count += 1
+                            else:
+                                bind_failed_count += 1
+                        
+                        generated_data.append((gift_url, sequence_code))
+                        # 稍微延迟，确保时间戳不同
+                        await asyncio.sleep(0.1)  # 增加延迟，避免请求过快
+                    
+                    # 格式化输出
+                    success_count = 0
+                    failed_count = 0
+                    
+                    for i, (url, seq_code) in enumerate(generated_data, 1):
+                        if seq_code:
+                            success_count += 1
+                        else:
+                            failed_count += 1
+                    
+                    if bind_success_count > 0:
+                        result_text = f"✅ 已为您生成 {count} 个礼包URL（成功解析 {success_count} 个并自动绑定）：\n\n"
+                    else:
+                        result_text = f"⚠️ 已为您生成 {count} 个礼包URL（解析失败，未绑定）：\n\n"
+                    
+                    for i, (gift_url, seq_code) in enumerate(generated_data, 1):
+                        if seq_code:
+                            result_text += f"{i}. URL: {gift_url}\n"
+                            result_text += f"   序列号: {seq_code} \n\n"
+                        else:
+                            result_text += f"{i}. URL: {gift_url}\n"
+                            result_text += f"   序列号: ❌ 解析失败（未绑定）\n\n"
+                    
+                    result_text += f"📊 解析统计：成功 {success_count}，失败 {failed_count}\n"
+                    if bind_success_count > 0:
+                        result_text += f"📊 绑定统计：成功绑定 {bind_success_count}，失败 {bind_failed_count}\n"
+                    
+                    await self.send_reply(user_id, result_text, group_id)
+                    logger.info(f"管理员 {user_id} 为自己生成了 {count} 个礼包URL，成功解析 {success_count} 个序列号，成功绑定 {bind_success_count} 个")
+                except ValueError:
+                    await self.send_reply(user_id, "❌ 数量必须是有效的整数\n使用方法：/gift generate [数量]\n示例：/gift generate 10", group_id)
+                except Exception as e:
+                    logger.error(f"生成礼包URL失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, f"❌ 生成失败：{str(e)}", group_id)
+                return
+            
+            if action == 'help':
+                # 发送帮助图片
+                # 获取当前文件所在目录（src目录）
+                current_dir = os.path.dirname(os.path.abspath(__file__))
+                # 图片应该在 src/images/GiftHelp.jpg
+                image_path = os.path.join(current_dir, 'images', 'GiftHelp.png')
+                
+                if not os.path.exists(image_path):
+                    await self.send_reply(user_id, "❌ 帮助图片文件不存在，请联系管理员", group_id)
+                    logger.error(f"帮助图片文件不存在: {image_path}")
+                    return
+                
+                try:
+                    with open(image_path, 'rb') as f:
+                        b64 = base64.b64encode(f.read()).decode('ascii')
+                    file_value = f"base64://{b64}"
+                    
+                    msg_payload = [
+                        {"type": "image", "data": {"file": file_value, "summary": "[如何获取URL教程]"}},
+                        {"type": "text", "data": {"text": "\n📖 按照图片中的步骤操作即可获取礼包URL"}}
+                    ]
+                    await self.send_reply(user_id, group_id=group_id, segments=msg_payload)
+                    logger.info(f"用户 {user_id} 查看了礼包URL获取教程")
+                except Exception as e:
+                    logger.error(f"发送帮助图片失败: {e}", exc_info=True)
+                    await self.send_reply(user_id, "❌ 发送帮助图片失败，请稍后再试", group_id)
+                return
+            
+            if action == 'bind':
+                # 绑定URL（将index URL转换为gift URL）
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "使用方法：/gift bind <url> [备注]\n示例：/gift bind http://meishi.wechat.123u.com/meishi/index?openid=1529182125 主账号", group_id)
+                    return
+                
+                input_url = parts[2].strip()
+                if not input_url:
+                    await self.send_reply(user_id, "❌ 请输入有效的URL", group_id)
+                    return
+                
+                # 将 index URL 转换为 gift URL
+                # 如果输入的是 index URL，转换为 gift URL
+                if '/meishi/index' in input_url:
+                    gift_url = input_url.replace('/meishi/index', '/meishi/gift')
+                elif '/meishi/gift' in input_url:
+                    # 如果已经是 gift URL，直接使用
+                    gift_url = input_url
+                else:
+                    # 如果URL格式不正确，尝试替换
+                    if 'meishi/index' in input_url:
+                        gift_url = input_url.replace('meishi/index', 'meishi/gift')
+                    else:
+                        # 无法识别，返回错误
+                        await self.send_reply(user_id, "❌ URL格式不正确，请输入有效的礼包URL（包含 /meishi/index 或 /meishi/gift）", group_id)
+                        return
+                
+                # 可选：备注信息
+                note = ' '.join(parts[3:]) if len(parts) > 3 else ''
+                
+                success = self.db.add_gift_binding(str(user_id), gift_url, note)
+                if success:
+                    note_text = f"\n📝 备注: {note}" if note else ""
+                    await self.send_reply(user_id, f"✅ 已成功绑定URL{note_text}\n📎 {gift_url}", group_id)
+                    logger.info(f"用户 {user_id} 绑定了URL: {input_url} -> {gift_url}, 备注: {note}")
+                else:
+                    await self.send_reply(user_id, f"⚠️ URL已存在或绑定失败", group_id)
+            
+            elif action == 'unbind':
+                # 解绑URL（支持编号、编号范围或URL）
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "使用方法：/gift unbind <编号|起始编号-结束编号|url>\n示例：\n  /gift unbind 1              # 解绑编号1\n  /gift unbind 1-5            # 解绑编号1到5\n  /gift unbind http://...     # 解绑指定URL\n  /gift unbind all            # 解绑所有", group_id)
+                    return
+                
+                identifier = ' '.join(parts[2:]).strip()
+                
+                # 检查是否是数字（编号）
+                if identifier.lower() == 'all':
+                    # 解绑所有
+                    success = self.db.remove_gift_binding(str(user_id))
+                    if success:
+                        await self.send_reply(user_id, "✅ 已解绑所有URL", group_id)
+                        logger.info(f"用户 {user_id} 解绑了所有URL")
+                    else:
+                        await self.send_reply(user_id, "⚠️ 没有找到要解绑的URL", group_id)
+                elif '-' in identifier and identifier.count('-') == 1:
+                    # 批量解绑：起始编号-结束编号
+                    try:
+                        start_str, end_str = identifier.split('-')
+                        start_id = int(start_str.strip())
+                        end_id = int(end_str.strip())
+                        
+                        # 验证编号范围
+                        if start_id < 1 or end_id < 1:
+                            await self.send_reply(user_id, "❌ 编号必须大于0", group_id)
+                            return
+                        
+                        if start_id > end_id:
+                            await self.send_reply(user_id, "❌ 起始编号不能大于结束编号", group_id)
+                            return
+                        
+                        # 执行批量解绑
+                        count = self.db.remove_gift_bindings_by_range(str(user_id), start_id, end_id)
+                        if count > 0:
+                            await self.send_reply(user_id, f"✅ 已批量解绑编号 {start_id}-{end_id}，共 {count} 个URL", group_id)
+                            logger.info(f"用户 {user_id} 批量解绑了编号 {start_id}-{end_id}，共 {count} 个URL")
+                        else:
+                            await self.send_reply(user_id, f"⚠️ 没有找到编号 {start_id}-{end_id} 范围内的URL", group_id)
+                    except ValueError:
+                        await self.send_reply(user_id, "❌ 编号格式错误，请使用：起始编号-结束编号（如：1-5）", group_id)
+                elif identifier.isdigit():
+                    # 根据编号解绑
+                    binding_id = int(identifier)
+                    success = self.db.remove_gift_binding(str(user_id), binding_id=binding_id)
+                    if success:
+                        await self.send_reply(user_id, f"✅ 已解绑编号 {binding_id} 的URL", group_id)
+                        logger.info(f"用户 {user_id} 解绑了编号 {binding_id} 的URL")
+                    else:
+                        await self.send_reply(user_id, f"⚠️ 没有找到编号 {binding_id} 的URL", group_id)
+                else:
+                    # 根据URL解绑
+                    success = self.db.remove_gift_binding(str(user_id), gift_url=identifier)
+                    if success:
+                        await self.send_reply(user_id, f"✅ 已解绑URL: {identifier}", group_id)
+                        logger.info(f"用户 {user_id} 解绑了URL: {identifier}")
+                    else:
+                        await self.send_reply(user_id, "⚠️ 没有找到要解绑的URL", group_id)
+            
+            elif action == 'list':
+                # 查看绑定列表
+                bindings = self.db.get_gift_bindings(str(user_id))
+                if bindings:
+                    # 检查用户权限，管理员和主人可以看到URL
+                    user_level = self.db.get_user_level(str(user_id))
+                    is_admin = user_level in ['master', 'admin']
+                    
+                    result_text = f"📋 已绑定的URL列表（共{len(bindings)}个）：\n\n"
+                    for binding in bindings:
+                        result_text += f"编号 {binding['id']}."
+                        if binding.get('note'):
+                            result_text += f" 备注: {binding['note']}"
+                        # 管理员和主人可以看到URL
+                        if is_admin:
+                            result_text += f"\n   URL: {binding['gift_url']}"
+                        result_text += f"\n   绑定时间: {binding['created_at']}\n\n"
+                    result_text += "💡 使用 /gift unbind <编号> 可以根据编号解绑\n💡 使用 /gift unbind <起始-结束> 可以批量解绑（如：/gift unbind 1-5）"
+                    await self.send_reply(user_id, result_text.strip(), group_id)
+                else:
+                    await self.send_reply(user_id, "📋 您还没有绑定任何URL\n使用 /gift bind <url> [备注] 进行绑定", group_id)
+            
+            elif action == 'alllist':
+                # 展示所有用户绑定的URL列表（仅主人）
+                user_level = self.db.get_user_level(str(user_id))
+                if user_level != 'master':
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                
+                # 获取所有用户的绑定
+                all_bindings = self.db.get_all_gift_bindings()
+                if all_bindings:
+                    # 按用户分组统计
+                    user_stats = {}
+                    for binding in all_bindings:
+                        uid = binding['user_id']
+                        if uid not in user_stats:
+                            user_stats[uid] = []
+                        user_stats[uid].append(binding)
+                    
+                    result_text = f"📋 所有用户绑定的URL列表（共{len(all_bindings)}个，涉及{len(user_stats)}个用户）：\n\n"
+                    
+                    # 按用户分组显示
+                    for uid, bindings in sorted(user_stats.items()):
+                        result_text += f"👤 用户 {uid}（共{len(bindings)}个）：\n"
+                        for binding in bindings:
+                            result_text += f"  编号 {binding['id']}."
+                            if binding.get('note'):
+                                result_text += f" 备注: {binding['note']}"
+                            result_text += f"\n  URL: {binding['gift_url']}\n"
+                            result_text += f"  绑定时间: {binding['created_at']}\n\n"
+                        result_text += "\n"
+                    
+                    result_text = result_text.strip()
+                    await self.send_reply(user_id, result_text, group_id)
+                    logger.info(f"主人 {user_id} 查看了所有用户的礼包URL列表")
+                else:
+                    await self.send_reply(user_id, "❌ 系统中还没有任何绑定的URL", group_id)
+            
+            elif action == 'claim':
+                # 领取指定URL的礼包
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "使用方法：/gift claim <url>\n示例：/gift claim http://meishi.wechat.123u.com/meishi/gift?openid=1529182125", group_id)
+                    return
+                
+                index_url = ' '.join(parts[2:]).strip()
+                if not index_url:
+                    await self.send_reply(user_id, "❌ 请输入有效的URL", group_id)
+                    return
+                
+                # 调用API领取礼包
+                result = http_api.claim_gift(index_url)
+                ret = result.get('ret', -1)
+                msg = result.get('msg', '未知错误')
+                
+                if ret == 0:
+                    await self.send_reply(user_id, f"✅ 礼包领取成功！\n📝 {msg}", group_id)
+                    logger.info(f"用户 {user_id} 成功领取礼包，URL: {index_url}")
+                elif ret == 1:
+                    await self.send_reply(user_id, f"⏰ {msg}", group_id)
+                    logger.info(f"用户 {user_id} 尝试领取礼包，但已领取过，URL: {index_url}")
+                else:
+                    await self.send_reply(user_id, f"❌ 领取失败：{msg}", group_id)
+                    logger.warning(f"用户 {user_id} 领取礼包失败，URL: {index_url}, 返回: {result}")
+            
+            elif action == 'claimall':
+                # 批量领取所有已绑定的礼包
+                bindings = self.db.get_gift_bindings(str(user_id))
+                if not bindings:
+                    await self.send_reply(user_id, "❌ 您还没有绑定任何URL\n使用 /gift bind <url> [备注] 进行绑定", group_id)
+                    return
+                
+                success_count = 0
+                already_claimed_count = 0
+                failed_count = 0
+                
+                for binding in bindings:
+                    index_url = binding['gift_url']
+                    result = http_api.claim_gift(index_url)
+                    ret = result.get('ret', -1)
+                    
+                    if ret == 0:
+                        success_count += 1
+                    elif ret == 1:
+                        already_claimed_count += 1
+                    else:
+                        failed_count += 1
+                    
+                    # 避免请求过快，稍作延迟
+                    await asyncio.sleep(0.5)
+                
+                # 简化输出，只显示统计信息
+                result_text = f"🎁 批量领取完成：成功 {success_count}，已领取 {already_claimed_count}，失败 {failed_count}"
+                await self.send_reply(user_id, result_text, group_id)
+                logger.info(f"用户 {user_id} 批量领取礼包完成：成功 {success_count}，已领取 {already_claimed_count}，失败 {failed_count}")
+            
+            elif action == 'getall':
+                # 领取所有用户绑定的礼包（仅主人）
+                user_level = self.db.get_user_level(str(user_id))
+                if user_level != 'master':
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                
+                # 获取所有用户的礼包绑定
+                all_bindings = self.db.get_all_gift_bindings()
+                if not all_bindings:
+                    await self.send_reply(user_id, "❌ 系统中还没有任何绑定的URL", group_id)
+                    return
+                
+                success_count = 0
+                already_claimed_count = 0
+                failed_count = 0
+                user_stats = {}  # 统计每个用户的领取情况
+                
+                result_text = f"🎁 开始为所有用户批量领取礼包（共{len(all_bindings)}个URL）...\n\n"
+                
+                for binding in all_bindings:
+                    index_url = binding['gift_url']
+                    binding_user_id = binding['user_id']
+                    
+                    # 初始化用户统计
+                    if binding_user_id not in user_stats:
+                        user_stats[binding_user_id] = {
+                            'success': 0,
+                            'already_claimed': 0,
+                            'failed': 0
+                        }
+                    
+                    result = http_api.claim_gift(index_url)
+                    ret = result.get('ret', -1)
+                    
+                    if ret == 0:
+                        success_count += 1
+                        user_stats[binding_user_id]['success'] += 1
+                    elif ret == 1:
+                        already_claimed_count += 1
+                        user_stats[binding_user_id]['already_claimed'] += 1
+                    else:
+                        failed_count += 1
+                        user_stats[binding_user_id]['failed'] += 1
+                    
+                    # 避免请求过快，稍作延迟
+                    await asyncio.sleep(0.5)
+                
+                # 格式化输出统计信息
+                result_text += f"📊 总体统计：\n"
+                result_text += f"   ✅ 成功：{success_count}\n"
+                result_text += f"   ⏰ 已领取：{already_claimed_count}\n"
+                result_text += f"   ❌ 失败：{failed_count}\n\n"
+                
+                # 显示每个用户的统计（如果有多个用户）
+                if len(user_stats) > 1:
+                    result_text += f"📋 各用户统计（共{len(user_stats)}个用户）：\n"
+                    for uid, stats in user_stats.items():
+                        total = stats['success'] + stats['already_claimed'] + stats['failed']
+                        result_text += f"   用户 {uid}：成功 {stats['success']}，已领取 {stats['already_claimed']}，失败 {stats['failed']}（共{total}）\n"
+                
+                await self.send_reply(user_id, result_text.strip(), group_id)
+                logger.info(f"主人 {user_id} 批量领取所有用户的礼包完成：成功 {success_count}，已领取 {already_claimed_count}，失败 {failed_count}，涉及{len(user_stats)}个用户")
+            
+            elif action == 'delete':
+                # 删除指定URL的绑定（仅主人，不验证user_id）
+                user_level = self.db.get_user_level(str(user_id))
+                if user_level != 'master':
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                
+                if len(parts) < 3:
+                    await self.send_reply(user_id, "使用方法：/gift delete <url>\n示例：/gift delete http://meishi.wechat.123u.com/meishi/gift?openid=1529182125", group_id)
+                    return
+                
+                gift_url = ' '.join(parts[2:]).strip()
+                if not gift_url:
+                    await self.send_reply(user_id, "❌ 请输入有效的URL", group_id)
+                    return
+                
+                # 执行删除（不验证user_id）
+                count = self.db.remove_gift_binding_by_url_master(gift_url)
+                if count > 0:
+                    await self.send_reply(user_id, f"✅ 已删除URL绑定（共 {count} 个），URL: {gift_url}", group_id)
+                    logger.info(f"主人 {user_id} 删除了URL绑定: {gift_url}，共 {count} 个")
+                else:
+                    await self.send_reply(user_id, f"⚠️ 没有找到该URL的绑定: {gift_url}", group_id)
+            
+            else:
+                user_level = self.db.get_user_level(str(user_id))
+                is_master = user_level == 'master'
+                if is_master:
+                    await self.send_reply(user_id, "未知操作，使用 bind/unbind/list/alllist/claim/claimall/getall/delete\n发送 /gift 查看帮助", group_id)
+                else:
+                    await self.send_reply(user_id, "未知操作，使用 bind/unbind/list/claim/claimall\n发送 /gift 查看帮助", group_id)
+        except Exception as e:
+            logger.error(f"处理领取礼包命令时出错: {e}", exc_info=True)
             await self.send_reply(user_id, "❌ 处理命令时出错，请稍后再试", group_id)

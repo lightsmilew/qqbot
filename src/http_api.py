@@ -88,35 +88,51 @@ def get_group_list(no_cache=False):
 
 def initialize_group_cards():
     """初始化所有群的群名片"""
-  
-    # 获取群列表
-    groups = get_group_list(no_cache=False)
-    # 如果获取群列表失败（返回错误格式），返回空字典
-    if isinstance(groups, dict) and groups.get('status') == 'error':
-        logger.warning(f"初始化群名片失败: {groups.get('message', '获取群列表失败')}")
-        return {}
-    if not groups:
-        return {}
-    
-    group_cards = {}
-    for group in groups:
-        group_id = str(group.get('group_id', ''))
+    try:
+        # 获取群列表
+        groups = get_group_list(no_cache=False)
         
-        if group_id:
-            try:
-                # 获取该群的机器人群名片
-                card = get_bot_card(group_id)
-                # 检查是否是错误返回
-                if isinstance(card, dict) and card.get('status') == 'error':
-                    logger.warning(f"获取群名片失败，群ID: {group_id}, 错误: {card.get('message', '未知错误')}")
+        # 如果获取群列表失败（返回错误格式），返回空字典
+        if isinstance(groups, dict) and groups.get('status') == 'error':
+            error_msg = groups.get('message', '获取群列表失败')
+            logger.error(f"❌ 初始化群名片失败: {error_msg}")
+            return {}
+        
+        if not groups:
+            logger.warning("⚠️ 群列表为空，可能机器人还没有加入任何群组")
+            return {}
+        
+        group_cards = {}
+        success_count = 0
+        fail_count = 0
+        
+        for group in groups:
+            group_id = str(group.get('group_id', ''))
+            group_name = group.get('group_name', '未知')
+            
+            if group_id:
+                try:
+                    # 获取该群的机器人群名片
+                    card = get_bot_card(group_id)
+                    # 检查是否是错误返回
+                    if isinstance(card, dict) and card.get('status') == 'error':
+                        error_msg = card.get('message', '未知错误')
+                        logger.warning(f"⚠️ 获取群名片失败，群ID: {group_id} ({group_name}), 错误: {error_msg}")
+                        group_cards[group_id] = DEFAULT_BOT_CARD
+                        fail_count += 1
+                    else:
+                        group_cards[group_id] = card
+                        logger.debug(f"✅ 群 {group_id} ({group_name}): {card}")
+                        success_count += 1
+                except Exception as e:
+                    logger.error(f"❌ 初始化群名片异常，群ID: {group_id} ({group_name}), 错误: {e}", exc_info=True)
                     group_cards[group_id] = DEFAULT_BOT_CARD
-                else:
-                    group_cards[group_id] = card
-            except Exception as e:
-                logger.warning(f"初始化群名片失败，群ID: {group_id}, 错误: {e}")
-                group_cards[group_id] = DEFAULT_BOT_CARD
-    
-    return group_cards
+                    fail_count += 1
+        
+        return group_cards
+    except Exception as e:
+        logger.error(f"❌ 初始化群名片时发生异常: {e}", exc_info=True)
+        return {}
 
 def get_group_member_info(group_id, user_id, no_cache=True):
     """获取群成员信息"""
@@ -288,3 +304,42 @@ def set_group_card(group_id: int, user_id: int, card: str):
     except Exception as e:
         logger.error(f"设置群名片失败: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
+
+def claim_gift(gift_url: str):
+    """领取礼包
+    
+    Args:
+        gift_url: 完整的礼包URL（包含openid等所有参数）
+    
+    Returns:
+        API响应结果，格式: {"ret": int, "msg": str}
+        ret: 0 表示成功，1 表示已领取过，其他值表示失败
+    """
+    try:
+        response = requests.get(gift_url, timeout=10)
+        # 如果状态码是200，表示已领取过（不解析JSON）
+        if response.status_code == 200:
+            # 关闭响应连接，避免输出 Response [200]
+            response.close()
+            return {"ret": 1, "msg": "已领取过"}
+        else:
+            # 非200状态码，尝试解析JSON（可能是成功或失败的响应）
+            try:
+                result = response.json()
+                response.close()
+                return result
+            except (ValueError, requests.exceptions.JSONDecodeError):
+                # 无法解析为JSON，返回错误
+                response.close()
+                logger.warning(f"领取礼包失败: HTTP状态码 {response.status_code}，且无法解析JSON, URL: {gift_url}")
+                return {"ret": -1, "msg": f"请求失败: HTTP {response.status_code}"}
+            
+    except requests.exceptions.Timeout:
+        logger.error(f"领取礼包失败: 请求超时, URL: {gift_url}")
+        return {"ret": -1, "msg": "请求超时，请稍后再试"}
+    except requests.exceptions.RequestException as e:
+        logger.error(f"领取礼包失败: 网络请求异常, URL: {gift_url}, 错误: {e}", exc_info=True)
+        return {"ret": -1, "msg": f"网络请求失败: {str(e)}"}
+    except Exception as e:
+        logger.error(f"领取礼包失败: 未知错误, URL: {gift_url}, 错误: {e}", exc_info=True)
+        return {"ret": -1, "msg": f"请求失败: {str(e)}"}
