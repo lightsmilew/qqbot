@@ -147,8 +147,8 @@ def extract_card_from_comment(comment: str) -> str:
         if not answer_part:
             return ''
         
-        # 去除"答案："、"答："等常见前缀
-        answer_part = re.sub(r'^[答案答：:]\s*', '', answer_part)
+        # 去除"答案："、"答："等常见前缀（不单独匹配"答"，避免"答案："被错误处理）
+        answer_part = re.sub(r'^(答案[：:]|答[：:])\s*', '', answer_part)
         answer_part = answer_part.strip()
         
         if not answer_part:

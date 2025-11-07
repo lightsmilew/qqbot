@@ -1466,7 +1466,7 @@ class DatabaseManager:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
-                    SELECT id, gift_url, note, created_at
+                    SELECT id, gift_url, note, created_at, user_id
                     FROM gift_bindings 
                     WHERE user_id = ? AND is_active = 1
                     ORDER BY created_at DESC
@@ -1477,7 +1477,8 @@ class DatabaseManager:
                         'id': row[0],
                         'gift_url': row[1],
                         'note': row[2] if len(row) > 2 and row[2] else '',
-                        'created_at': row[3] if len(row) > 3 else ''
+                        'created_at': row[3] if len(row) > 3 else '',
+                        'user_id': row[4] if len(row) > 4 else user_id
                     })
                 return results
         except Exception as e:

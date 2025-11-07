@@ -255,7 +255,7 @@ class WebSocketAPI:
             unbound_count = 0  # 未绑定账号的数量
             user_stats = {}  # 统计每个用户的领取情况
             
-            logger.info(f"⏰ 定时任务：开始为所有用户批量领取礼包（共{len(all_bindings)}个URL）...")
+            logger.info(f"⏰ 定时领取：{len(all_bindings)}个URL")
             
             for binding in all_bindings:
                 index_url = binding['gift_url']
@@ -284,11 +284,11 @@ class WebSocketAPI:
                         if self.db.remove_gift_binding(binding_user_id, gift_url=index_url):
                             unbound_count += 1
                             user_stats[binding_user_id]['unbound'] += 1
-                            logger.info(f"⏰ 定时任务：用户 {binding_user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                            logger.info(f"⏰ 定时任务：用户{binding_user_id} URL未绑定已删除")
                         else:
                             failed_count += 1
                             user_stats[binding_user_id]['failed'] += 1
-                            logger.warning(f"⏰ 定时任务：用户 {binding_user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                            logger.warning(f"⏰ 定时任务：用户{binding_user_id} 删除绑定失败")
                     else:
                         already_claimed_count += 1
                         user_stats[binding_user_id]['already_claimed'] += 1
@@ -299,7 +299,7 @@ class WebSocketAPI:
                 # 避免请求过快，稍作延迟
                 await asyncio.sleep(0.5)
             
-            logger.info(f"⏰ 定时任务完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}，涉及{len(user_stats)}个用户")
+            logger.info(f"⏰ 定时领取完成：成功{success_count} 已领{already_claimed_count} 删除{unbound_count} 失败{failed_count} 用户{len(user_stats)}")
             
         except Exception as e:
             logger.error(f"⏰ 定时任务执行失败: {e}", exc_info=True)
@@ -323,13 +323,13 @@ class WebSocketAPI:
                 # 计算需要等待的秒数
                 wait_seconds = (target_time - now).total_seconds()
                 
-                logger.info(f"⏰ 定时任务已启动，将在 {target_time.strftime('%Y-%m-%d %H:%M:%S')} 执行 gift getall（等待 {wait_seconds:.0f} 秒）")
+                logger.info(f"⏰ 定时任务：{target_time.strftime('%m-%d %H:%M')} 执行（等待{wait_seconds:.0f}秒）")
                 
                 # 等待到目标时间
                 await asyncio.sleep(wait_seconds)
                 
                 # 执行领取任务
-                logger.info("⏰ 定时任务触发：开始执行 gift getall")
+                logger.info("⏰ 定时任务触发")
                 await self._claim_all_gifts_auto()
                 
                 # 执行完成后，继续循环计算下一次执行时间
@@ -356,7 +356,7 @@ class WebSocketAPI:
         
         # 检查黑名单（黑名单用户禁用所有功能）
         if self.check_function_blacklist(str(user_id), None):
-            logger.info(f"黑名单用户 {user_id} 尝试使用功能，已拒绝")
+            logger.info(f"黑名单用户{user_id} 已拒绝")
             return  # 直接返回，不处理任何功能
         nickname = sender.get('nickname') or str(sender.get('user_id', ''))
         content = ''
@@ -397,7 +397,7 @@ class WebSocketAPI:
         display_content = content
         if image_urls:
             display_content += " [图片]"
-        logger.info(f"[私聊] {nickname}：{display_content}")
+        logger.info(f"[私聊]{nickname}: {display_content}")
         
         # 自我禁言：除了解禁命令外全部忽略
         if getattr(self, 'self_muted', False):
@@ -533,7 +533,7 @@ class WebSocketAPI:
         
         # 检查黑名单（黑名单用户禁用所有功能）
         if self.check_function_blacklist(str(user_id), str(group_id)):
-            logger.info(f"黑名单用户 {user_id} 在群 {group_id} 尝试使用功能，已拒绝")
+            logger.info(f"黑名单用户{user_id} 群{group_id} 已拒绝")
             return  # 直接返回，不处理任何功能
         
         self_id = data.get('self_id')
@@ -593,7 +593,7 @@ class WebSocketAPI:
             display_content += " [图片]"
         if replied_message_id:
             display_content = f"[回复:{replied_message_id}] {display_content}"
-        logger.info(f"[群聊][{group_name}({group_id})] {nickname}：{display_content}")
+        logger.info(f"[群聊]{group_name}({group_id}) {nickname}: {display_content}")
         
         # 自我禁言：除了解禁命令外全部忽略
         if getattr(self, 'self_muted', False):
@@ -936,7 +936,7 @@ class WebSocketAPI:
         """处理会话管理命令"""
         # 检查黑名单（黑名单用户禁用所有功能）
         if self.check_function_blacklist(str(user_id), str(group_id) if group_id else None):
-            logger.info(f"黑名单用户 {user_id} 尝试使用命令，已拒绝")
+            logger.info(f"黑名单用户{user_id} 命令已拒绝")
             await self.send_reply(user_id, "❌ 您已被加入黑名单，无法使用此功能", group_id)
             return
         
@@ -1311,14 +1311,14 @@ class WebSocketAPI:
                 if not is_self_mute and not self.check_permission(user_id, 'ban'):
                     await self.send_reply(user_id, self.get_permission_denied_message('ban'), group_id)
                     return
-                await self.handle_mute_command(user_id, parts, group_id)
+                await self.handle_mute_command(user_id, parts, group_id, data)
             
             # 解除禁言命令
             elif cmd == '/unmute':
                 if not self.check_permission(user_id, 'ban'):
                     await self.send_reply(user_id, self.get_permission_denied_message('ban'), group_id)
                     return
-                await self.handle_unmute_command(user_id, parts, group_id)
+                await self.handle_unmute_command(user_id, parts, group_id, data)
             
             # 管理员用户管理命令（仅主人）
             elif cmd == '/manager':
@@ -1371,7 +1371,7 @@ class WebSocketAPI:
                 }
             }
             await self.send(delete_payload)
-            logger.info(f"已撤回消息 ID: {message_id}")
+            logger.info(f"撤回消息: ID{message_id}")
         except Exception as e:
             logger.error(f"撤回消息失败: {e}", exc_info=True)
     
@@ -1493,8 +1493,6 @@ class WebSocketAPI:
         operator_id = data.get('operator_id')
         message_id = data.get('message_id')
         
-        logger.info(f"[群聊撤回] 群组: {group_id}, 用户: {user_id}, 操作者: {operator_id}, 消息ID: {message_id}")
-        
         # 从缓存中获取原始消息内容
         cached_message = self.db.get_message_content_by_id(str(message_id))
         original_content = cached_message if cached_message else None
@@ -1502,16 +1500,12 @@ class WebSocketAPI:
         # 记录撤回行为到数据库
         self.db.record_recall_action(user_id, group_id, 'group', operator_id, message_id, original_content)
         
-        
-        # 只记录到数据库，不发送任何警告或提醒
-        logger.info(f"已记录撤回行为: 用户 {user_id} 在群组 {group_id} 撤回了消息 {message_id}")
+        logger.info(f"[群聊撤回] 群{group_id} 用户{user_id} 消息{message_id}")
     
     async def handle_friend_recall(self, data):
         """处理私聊撤回消息"""
         user_id = data.get('user_id')
         message_id = data.get('message_id')
-        
-        logger.info(f"[私聊撤回] 用户: {user_id}, 消息ID: {message_id}")
         
         # 从缓存中获取原始消息内容
         cached_message = self.db.get_message_content_by_id(str(message_id))
@@ -1520,8 +1514,7 @@ class WebSocketAPI:
         # 记录撤回行为到数据库
         self.db.record_recall_action(user_id, None, 'private', user_id, message_id, original_content)
         
-        # 只记录到数据库，不发送任何提醒
-        logger.info(f"已记录撤回行为: 用户 {user_id} 在私聊中撤回了消息 {message_id}")
+        logger.info(f"[私聊撤回] 用户{user_id} 消息{message_id}")
     
     async def handle_poke(self, data):
         """处理戳一戳通知"""
@@ -1532,7 +1525,7 @@ class WebSocketAPI:
             group_id = data.get('group_id')    # 群ID（如果是群聊戳一戳）
             self_id = data.get('self_id')      # 机器人自己的ID
             
-            logger.info(f"[戳一戳] 用户: {user_id}, 目标: {target_id}, 群: {group_id}")
+            logger.info(f"[戳一戳] 用户{user_id} 目标{target_id} 群{group_id}")
             
             # 检查是否是戳机器人（target_id 是机器人自己）
             if target_id and str(target_id) == str(self_id):
@@ -1541,7 +1534,7 @@ class WebSocketAPI:
                     # 戳回去
                     result = http_api.group_poke(group_id, user_id)
                     if result.get('status') == 'ok' or result.get('retcode') == 0:
-                        logger.info(f"✅ 已戳回用户 {user_id} 在群 {group_id}")
+                        logger.info(f"戳回: 用户{user_id} 群{group_id}")
                     else:
                         logger.warning(f"戳一戳失败: {result}")
                 else:
@@ -1596,7 +1589,7 @@ class WebSocketAPI:
             
             # 使用 send_reply 发送提示信息（会自动@用户）
             await self.send_reply(str(user_id), text_message, group_id=str(group_id))
-            logger.info(f"[群成员增加] 群组: {group_id}, 用户: {user_id}, 类型: {sub_type}")
+            logger.info(f"[群成员增加] 群{group_id} 用户{user_id} 类型{sub_type}")
         except Exception as e:
             logger.error(f"处理群成员增加通知时出错: {e}", exc_info=True)
     
@@ -1621,7 +1614,7 @@ class WebSocketAPI:
                 message = f" {user_name} 离开了群聊，有缘再见~"
                 # 发送提示信息
                 await self.send_group_message(str(group_id), message)
-            logger.info(f"[群成员减少] 群组: {group_id}, 用户: {user_id}, 类型: {sub_type}")
+            logger.info(f"[群成员减少] 群{group_id} 用户{user_id} 类型{sub_type}")
         except Exception as e:
             logger.error(f"处理群成员减少通知时出错: {e}", exc_info=True)
     
@@ -1648,20 +1641,18 @@ class WebSocketAPI:
             flag = data.get('flag')
             sub_type = data.get('sub_type', 'add')
 
-            logger.info(f"[加群请求] 群组: {group_id}, 用户: {user_id}, 验证消息: {comment}, 类型: {sub_type}")
+            logger.info(f"[加群请求] 群{group_id} 用户{user_id} 消息:{comment}")
             
             # 检查是否为管理员群聊，只有管理员群聊才处理加群请求
             is_admin_group = self.db.is_admin_group(str(group_id)) if group_id else False
             if not is_admin_group:
-                logger.info(f"⏭️ 跳过处理，群组 {group_id} 不是管理员群聊")
+                logger.info(f"⏭️ 跳过：群{group_id}非管理员群")
                 return
             
             # 检查账号黑名单，如果在账号黑名单中，直接拒绝（不通知主人）
             if self.check_account_blacklist(str(user_id), str(group_id)):
                 approve = False
                 reason = '账号已被加入黑名单，无法加入群聊'
-                
-                logger.info(f"❌ 拒绝用户 {user_id} 加入群组 {group_id}，原因: {reason}")
                 
                 result = http_api.set_group_add_request(
                     flag=flag,
@@ -1670,14 +1661,14 @@ class WebSocketAPI:
                 )
                 
                 if result.get('status') == 'ok' or result.get('retcode') == 0:
-                    logger.info(f"✅ 已拒绝账号黑名单用户 {user_id} 加入群组 {group_id}")
+                    logger.info(f"❌ 拒绝黑名单用户{user_id}加入群{group_id}")
                 else:
-                    logger.warning(f"拒绝加群请求失败: {result}")
+                    logger.warning(f"拒绝加群失败: {result}")
                 return
             
             # 如果验证消息为空，不处理
             if not comment or not comment.strip():
-                logger.info(f"⏭️ 跳过处理，验证消息为空")
+                logger.info(f"⏭️ 跳过：验证消息为空")
                 return
             
             # 自动同意加群请求
@@ -1692,7 +1683,7 @@ class WebSocketAPI:
             )
             
             if result.get('status') == 'ok' or result.get('retcode') == 0:
-                logger.info(f"✅ 已同意用户 {user_id} 加入群组 {group_id}")
+                logger.info(f"✅ 同意用户{user_id}加入群{group_id}")
                 
                 # 从验证消息中提取群名片
                 card = tl.extract_card_from_comment(comment)
@@ -1709,11 +1700,9 @@ class WebSocketAPI:
                     )
                     
                     if card_result.get('status') == 'ok' or card_result.get('retcode') == 0:
-                        logger.info(f"✅ 已为用户 {user_id} 设置群名片: {card}")
+                        logger.info(f"✅ 设置群名片: {card}")
                     else:
-                        logger.warning(f"设置群名片失败: {card_result}")
-                else:
-                    logger.info(f"验证消息中未包含群名片，跳过设置")
+                        logger.warning(f"设置群名片失败")
             else:
                 logger.warning(f"处理加群请求失败: {result}")
         except Exception as e:
@@ -1733,8 +1722,6 @@ class WebSocketAPI:
                 approve = False
                 reason = '账号已被加入黑名单，无法添加好友'
                 
-                logger.info(f"❌ 拒绝账号黑名单用户 {user_id} 的好友请求，原因: {reason}")
-                
                 result = http_api.set_friend_add_request(
                     flag=flag,
                     approve=approve,
@@ -1742,7 +1729,7 @@ class WebSocketAPI:
                 )
                 
                 if result.get('status') == 'ok' or result.get('retcode') == 0:
-                    logger.info(f"✅ 已拒绝账号黑名单用户 {user_id} 的好友请求")
+                    logger.info(f"❌ 拒绝黑名单用户{user_id}的好友请求")
                     
                     # 向主人发送通知
                     current_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -1782,7 +1769,7 @@ class WebSocketAPI:
 /friend list  # 查看所有待审批请求"""
             
             await self.send_reply(self.master_user_id, notification)
-            logger.info(f"[好友请求] 用户: {user_id}, 验证消息: {comment}, 已通知主人")
+            logger.info(f"[好友请求] 用户{user_id} 消息:{comment}")
         except Exception as e:
             logger.error(f"处理好友请求时出错: {e}", exc_info=True)
     
@@ -1886,7 +1873,7 @@ class WebSocketAPI:
                 scope_text = "全局" if is_global else f"群聊 {group_id}"
                 effect_text = "禁用所有功能" if blacklist_type == "function" else "拒绝加群和好友申请"
                 await self.send_reply(user_id, f"✅ 已将用户 {target_user} 添加到{scope_text}{type_text}黑名单\n原因：{reason}\n效果：{effect_text}", group_id)
-                logger.info(f"用户 {user_id} 将用户 {target_user} 添加到{scope_text}{type_text}黑名单，原因：{reason}")
+                logger.info(f"添加黑名单: 用户{user_id} 目标{target_user} {scope_text}{type_text} 原因:{reason}")
             except Exception as e:
                 logger.error(f"添加黑名单失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 添加黑名单失败：{e}", group_id)
@@ -1962,7 +1949,7 @@ class WebSocketAPI:
                 type_text = f"{'功能' if blacklist_type == 'function' else '账号' if blacklist_type == 'account' else ''}黑名单" if blacklist_type else "黑名单"
                 scope_text = "全局" if is_global else f"群聊 {group_id}"
                 await self.send_reply(user_id, f"✅ 已将用户 {target_user} 从{scope_text}{type_text}移除", group_id)
-                logger.info(f"用户 {user_id} 将用户 {target_user} 从{scope_text}{type_text}移除")
+                logger.info(f"移除黑名单: 用户{user_id} 目标{target_user} {scope_text}{type_text}")
             except Exception as e:
                 logger.error(f"移除黑名单失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 移除黑名单失败：{e}", group_id)
@@ -2214,48 +2201,33 @@ class WebSocketAPI:
         
         if len(parts) == 1:
             # 显示主帮助菜单（根据权限显示不同内容）
-            help_text = """🤖 QQ机器人帮助系统
+            help_text = """🤖 QQ机器人帮助
 
-使用 /help <分类> 查看具体命令：
+使用 /help <分类> 查看命令：
 
-📋 基础命令（所有用户可用）：
-/help session    - 会话管理命令
-/help draw       - 绘图命令
-/help donate     - 打赏命令
-/help gift       - 礼包领取命令
-/help permission - 权限系统说明"""
+📋 基础命令：
+/help session - 会话管理
+/help draw - 绘图
+/help gift - 礼包"""
             
             if is_admin:
                 help_text += """
 
-⚡ 管理员命令：
-/help filter     - 内容过滤（黑名单、违禁词）
-/help banned     - 违禁图片管理
-/help mute       - 禁言管理
-/help data       - 数据查询
-
-管理员可用指令总览（四大版块）：
-- 内容过滤：/blacklist add/remove/list/check；/word add/remove/list
-- 违禁图片：/banned add/remove/list/info/ban_image
-- 禁言管理：/mute <用户ID> [秒]；/unmute <用户ID>
-- 数据查询：/violations [用户ID]；/recalls [用户ID] [群号]；/filter stats"""
+⚡ 管理员：
+/help filter - 内容过滤
+/help banned - 违禁图片
+/help mute - 禁言
+/help data - 数据查询"""
             
             if is_master:
                 help_text += """
 
-👑 主人专属命令：
-/help persona    - AI人格命令
-/help trigger    - 触发词管理命令
-/help group      - 群聊统一会话命令
-/help admin      - 管理员群聊管理命令
-/help manager    - 管理员用户管理命令
-/help all        - 显示所有命令"""
-            
-            help_text += """
-
-💡 示例：
-/help session    # 查看会话管理命令
-/help filter     # 查看内容过滤命令（管理员）"""
+👑 主人：
+/help persona - AI人格
+/help trigger - 触发词
+/help group - 群聊管理
+/help admin - 管理员群
+/help manager - 管理员用户"""
             
             await self.send_reply(user_id, help_text, group_id)
             
@@ -2272,370 +2244,180 @@ class WebSocketAPI:
                     return
             
             if category == 'session':
-                help_text = """🐱 会话管理命令：
+                help_text = """🐱 会话管理：
 
-/clear                   # 清除当前会话
-/sessions                # 查看会话列表
-/stats                   # 查看会话统计
-/new                     # 创建新会话
-
-💡 这些命令帮助您管理对话历史"""
+/clear - 清除会话
+/sessions - 会话列表
+/stats - 会话统计
+/new - 创建新会话"""
                 
             elif category == 'filter':
-                help_text = """🛡️ 内容过滤命令：
+                help_text = """🛡️ 内容过滤：
 
-黑名单管理（支持全局和群聊两种模式）：
-/blacklist add [global/group] <用户ID或@用户> [原因]
-/blacklist remove [global/group] <用户ID或@用户>
+黑名单：
+/blacklist add [global/group] <用户ID> [原因]
+/blacklist remove [global/group] <用户ID>
 /blacklist list [global/group]
-/blacklist check <用户ID或@用户>
+/blacklist check <用户ID>
 
-模式说明：
-- global（全局）：默认模式，在所有群聊和私聊中禁用
-- group（群聊）：仅在当前群聊中禁用（群聊中可用）
-
-示例：
-/blacklist add 123456 发布广告              # 添加到全局黑名单（默认）
-/blacklist add global 123456 发布广告       # 添加到全局黑名单
-/blacklist add group 123456 发布广告        # 添加到当前群聊黑名单
-/blacklist remove 123456                    # 从全局黑名单移除
-/blacklist remove group 123456              # 从当前群聊黑名单移除
-/blacklist list                             # 查看全局黑名单
-/blacklist list group                        # 查看当前群聊黑名单
-
-违禁词管理：
+违禁词：
 /word add <违禁词> [类型] [严重程度]
 /word remove <违禁词>
 /word list
 
-类型：exact（精确）/contains（包含）/regex（正则）
-严重程度：warning（警告）/mute（静音）/block（屏蔽）"""
+类型: exact/contains/regex
+严重程度: warning/mute/block"""
                 
             elif category == 'persona':
-                help_text = """🤖 AI人格与语音角色命令（仅主人）：
+                help_text = """🤖 AI人格（仅主人）：
 
-/persona list                     # 查看可用人格
-/persona switch <人格名>          # 切换AI人格
-/persona current                  # 查看当前人格
-/persona character <音色名>       # 切换AI语音音色
-（无参数）/persona character      # 显示当前AI语音音色
-
-💡 示例：/persona switch 专业助手；/persona character 傲娇少女"""
+/persona list - 查看人格
+/persona switch <人格名> - 切换人格
+/persona current - 当前人格
+/persona character <音色名> - 切换音色"""
                 
             elif category == 'data':
-                help_text = """📊 数据查询命令：
+                help_text = """📊 数据查询：
 
-/violations [用户ID]             # 查看违规记录
-/recalls [用户ID] [群号]         # 查看撤回记录
-/filter stats                   # 查看过滤统计
-/summary [群号] [条数]          # 总结指定群或当前群的最近消息
-/gsearch <关键词> [群号] [条数]  # 在指定群或当前群的最近消息中搜索
-
-💡 说明：群号可选；在群聊中省略群号默认当前群。"""
+/violations [用户ID] - 违规记录
+/recalls [用户ID] [群号] - 撤回记录
+/filter stats - 过滤统计
+/summary [群号] [条数] - 总结消息
+/gsearch <关键词> [群号] [条数] - 搜索消息"""
                 
             elif category == 'draw':
-                help_text = """🎨 绘图命令（所有用户可用）：
+                help_text = """🎨 绘图：
 
-/draw <提示词>              # 根据提示词生成图片，返回图片URL
-
-示例：
-/draw 猫娘头像，日系插画，高清，二次元，粉色调"""
+/draw <提示词> - 生成图片"""
                 
             elif category == 'trigger':
-                help_text = """⚡ 触发词管理命令：
+                help_text = """⚡ 触发词管理（仅主人）：
 
-/trigger add <触发词> [类型]     # 添加触发词
-/trigger remove <触发词> [类型]  # 移除触发词
-/trigger list                   # 查看触发词列表
-/trigger config <选项> <开/关>   # 配置触发选项
-/trigger info                   # 查看触发词信息
-/trigger update                 # 更新机器人群名片
-
-💡 类型：keyword
-💡 选项：at/keyword/command
-💡 默认配置：@触发 + 命令触发"""
+/trigger add <触发词> [类型] - 添加
+/trigger remove <触发词> [类型] - 移除
+/trigger list - 列表
+/trigger config <选项> <开/关> - 配置
+/trigger info - 信息
+/trigger update - 更新群名片"""
                 
             elif category == 'donate':
-                help_text = """💝 打赏命令（所有用户可用）：
+                help_text = """💝 打赏：
 
-/donate 或 /打赏            # 发送打赏二维码图片并致谢
-
-说明：
-- 使用此命令后，机器人会发送打赏二维码图片
-- 无需附带任何参数或图片
-- 直接发送命令即可
-
-示例：
-/donate
-/打赏"""
+/donate 或 /打赏 - 发送打赏二维码"""
                 
             elif category == 'gift':
                 user_level = self.db.get_user_level(str(user_id))
                 is_admin = user_level in ['master', 'admin']
+                is_master_for_help = user_level == 'master'
                 
-                help_text = """🎁 礼包领取命令（所有用户可用）：
+                help_text = """🎁 礼包领取：
 
-/gift help                  # 查看如何获取URL（显示教程图片）
-/gift bind <url> [备注]     # 绑定礼包URL（输入index URL会自动转换为gift URL保存）
-/gift unbind <编号|url>     # 解绑指定URL（可使用编号或完整URL，或使用 all 解绑所有）
-/gift list                  # 查看已绑定的URL列表（管理员/主人可看到URL，普通用户仅显示编号）
-/gift claim <url>           # 领取指定URL的礼包
-/gift claimall              # 批量领取所有已绑定的礼包"""
+/gift help - 查看教程
+/gift bind <url> [备注] - 绑定URL
+/gift unbind <编号|url|all> - 解绑
+/gift list - 查看列表
+/gift claim <url> - 领取指定URL
+/gift claimall - 批量领取"""
                 
                 if is_admin:
                     help_text += """
 
-👑 管理员/主人专用命令：
-/gift generate [数量] [user_id]  # 批量生成并自动绑定礼包URL
-                                 # 如果不指定user_id，则使用当前用户的ID
-                                 # 如果指定user_id，则绑定到指定用户（仅主人可用）
-                                 # openid格式：user_id + 时间戳（毫秒）+ 序号
-                                 # 生成后会自动绑定到指定账号，无需手动绑定"""
-                
-                help_text += """
-
-💡 使用说明：
-1. 使用 /gift help 查看如何获取URL的教程图片
-2. 从微信小程序中复制完整的礼包URL（包含openid参数，可以是index URL，会自动转换为gift URL保存）
-3. 使用 /gift bind 绑定URL，可以添加备注方便识别
-4. 使用 /gift list 查看已绑定的URL列表（通过编号识别）
-5. 使用 /gift claimall 批量领取所有已绑定的礼包"""
-                
-                if is_admin:
-                    help_text += """
-6. 管理员可以使用 /gift generate [数量] 为自己批量生成礼包URL（openid = user_id + 时间戳），生成后会自动绑定到当前账号
-7. 主人可以使用 /gift generate [数量] [user_id] 为指定用户批量生成礼包URL"""
-                
-                user_level_for_help = self.db.get_user_level(str(user_id))
-                is_master_for_help = user_level_for_help == 'master'
-                if is_master_for_help:
-                    help_text += """
-7. 主人可以使用 /gift getall 批量领取所有用户绑定的礼包URL
-8. 主人可以使用 /gift alllist 展示所有用户绑定的URL列表（包含添加者信息）
-9. 主人可以使用 /gift delete <url> 删除指定URL的绑定（不验证user_id，可删除任何用户的绑定）"""
-                
-                help_text += """
-
-💡 示例：
-/gift help                                    # 查看教程
-/gift bind http://meishi.wechat.123u.com/meishi/index?openid=1529182125 主账号
-/gift list                                    # 查看绑定列表
-/gift claimall                                # 批量领取自己的所有礼包
-/gift unbind 1                                # 根据编号解绑
-/gift unbind all                              # 解绑所有"""
-                
-                if is_admin:
-                    help_text += """
-/gift generate 10                             # 为自己生成10个礼包URL
-/gift generate 10 123456789                    # 为指定用户生成10个礼包URL（仅主人）"""
+管理员：
+/gift generate [数量] [user_id] - 生成URL"""
                 
                 if is_master_for_help:
                     help_text += """
-/gift getall                                  # 领取所有用户绑定的礼包（仅主人）
-/gift alllist                                 # 展示所有用户绑定的URL列表（仅主人，包含添加者信息）
-/gift delete <url>                            # 删除指定URL的绑定（仅主人，不验证user_id）"""
-                
-                help_text += """
 
-💡 注意事项：
-- 普通用户查看列表时不显示URL（防止信息泄露）
-- 管理员和主人可以查看完整URL
-- 可以通过编号管理绑定的URL
-- 批量领取时会显示统计信息（成功、已领取、失败数量）"""
+主人：
+/gift getall - 领取所有用户礼包
+/gift alllist - 所有用户列表
+/gift delete <url> - 删除绑定"""
                 
             elif category == 'group':
-                help_text = """👥 群聊统一会话命令：
+                help_text = """👥 群聊管理（仅主人）：
 
-/group mode <统一/独立>          # 切换群聊会话模式
-/group status                   # 查看当前群聊会话状态
-/group clear                    # 清除群聊统一会话历史
-/group card                     # 查看当前群的群名片信息
-/group card update              # 更新当前群的群名片
-/group card init                # 重新初始化所有群名片
-
-💡 统一会话模式：机器人可以看到群聊中所有用户的对话历史，支持多用户协作讨论
-💡 独立会话模式：每个用户有独立的对话历史，机器人只能看到触发用户的对话
-💡 默认启用统一会话模式
-💡 每个群都有独立的群名片，机器人会根据不同群使用不同的群名片"""
+/group mode <统一/独立> - 切换会话模式
+/group status - 查看状态
+/group clear - 清除会话
+/group card - 查看群名片
+/group card update - 更新群名片
+/group card init - 初始化所有群名片"""
                 
             elif category == 'banned':
-                help_text = """🚫 违禁图片管理命令（管理员或主人）：
+                help_text = """🚫 违禁图片管理：
 
-/banned add <文件名> [原因] [严重程度]     # 添加违禁图片
-/banned remove <文件名>                    # 移除违禁图片
-/banned list                              # 查看违禁图片列表
-/banned info <文件名>                      # 查看违禁图片信息
-/banned ban_image [原因] [严重程度]        # 将当前消息中的图片设为违禁
+/banned add <文件名> [原因] [严重程度] - 添加
+/banned remove <文件名> - 移除
+/banned list - 列表
+/banned info <文件名> - 信息
+/banned ban_image [原因] [严重程度] - 设为违禁
 
-💡 功能说明：
-- 管理员或主人可以使用此命令
-- 管理数据库中的违禁图片列表
-- 支持添加、移除、查看违禁图片
-- 发送图片+ /banned ban_image 快速添加违禁图片
-- 严重程度：warning(警告) / mute(禁言) / block(封禁)"""
+严重程度: warning/mute/block"""
                 
             elif category == 'admin':
-                help_text = """👑 管理员群聊管理命令：
+                help_text = """👑 管理员群聊管理（仅主人）：
 
-/admin add <群聊ID> [群聊名称]    # 添加管理员群聊
-/admin remove <群聊ID>            # 移除管理员群聊
-/admin list                      # 查看管理员群聊列表
-/admin info <群聊ID>              # 查看管理员群聊信息
-/admin status                     # 查看当前群聊状态
-
-💡 功能说明：
-- 只有主人账号可以管理管理员群聊
-- 管理员群聊：启用违禁词和违禁图检测
-- 普通群聊：不进行内容过滤
-- 权限分离：不同群聊有不同的管理策略"""
+/admin add <群聊ID> [群聊名称] - 添加
+/admin remove <群聊ID> - 移除
+/admin list - 列表
+/admin info <群聊ID> - 信息
+/admin status - 当前群状态"""
             
             elif category == 'manager':
-                help_text = """👥 管理员用户管理命令（仅主人）：
+                help_text = """👥 管理员用户管理（仅主人）：
 
-/manager add <用户ID或@用户>      # 添加管理员用户
-/manager remove <用户ID或@用户>   # 移除管理员用户
-/manager list                    # 查看管理员列表
-/manager check <用户ID或@用户>    # 检查用户权限
-
-💡 功能说明：
-- 只有主人可以管理管理员用户
-- 主人：拥有所有权限
-- 管理员：违禁词、禁言、黑名单、违禁图片管理权限
-- 普通用户：无管理权限
-- 示例：/manager add @用户"""
+/manager add <用户ID或@用户> - 添加
+/manager remove <用户ID或@用户> - 移除
+/manager list - 列表
+/manager check <用户ID或@用户> - 检查权限"""
             
             elif category == 'permission':
-                help_text = """🔐 权限系统说明：
+                help_text = """🔐 权限系统：
 
-📊 权限分级：
-👑 主人 - 拥有所有权限
-  - 所有管理命令
-  - 管理员用户管理
-  - AI人格、触发词等高级功能
-
+👑 主人 - 所有权限
 ⚡ 管理员 - 内容管理权限
-  - 违禁词管理 (/word)
-  - 禁言管理 (/mute, /unmute)
-  - 黑名单管理 (/blacklist)
-  - 违禁图片管理 (/banned)
-  - 数据查询 (/violations, /recalls, /filter stats)
+👤 普通用户 - 基础命令
 
-👤 普通用户 - 无管理权限
-  - 只能使用会话管理命令
-  - /clear, /sessions, /stats, /new
-
-💡 权限说明：
-- 主人账号由配置文件中的 MASTER_USER_ID 指定
-- 管理员由主人通过 /manager add 添加
-- 主人可以添加/移除管理员
-- 所有权限操作都有日志记录"""
+主人由配置文件指定
+管理员由主人添加"""
             
             elif category == 'mute':
-                help_text = """🔇 禁言管理命令：
+                help_text = """🔇 禁言管理：
 
-/mute me <时长(秒)>               # 自己禁言
-/mute <自己ID> <时长(秒)>         # 自己禁言（使用自己的用户ID）
-/mute <用户ID> [时长(秒)]         # 管理员禁言他人
-/unmute <用户ID>                  # 解除用户禁言
-\n
-🤖 机器人自我禁言（仅主人）：
-/botmute on   # 开启后仅响应解禁命令
-/botmute off  # 关闭自我禁言
+/mute <用户ID> [时长(秒)] - 禁言（默认300秒）
+/unmute <用户ID> - 解除禁言
 
-💡 使用说明：
-- 此命令仅在群聊中可用
-- 默认时长：300秒（5分钟）
-- 时长范围：1秒 ~ 2592000秒（30天）
-- 示例：/mute 123456 600（禁言10分钟）
-- 示例：/unban 123456（解除禁言）"""
+机器人自我禁言（仅主人）：
+/botmute on/off"""
                 
             elif category == 'all':
                 if is_master:
-                    help_text = """📋 所有命令列表：
+                    help_text = """📋 所有命令：
 
-🐱 会话管理：
-/clear, /sessions, /stats, /new
+会话: /clear /sessions /stats /new
+过滤: /blacklist /word /violations /recalls /filter stats
+AI: /persona /trigger
+群聊: /group /admin /manager
+管理: /banned /mute /unmute
+功能: /draw /donate /gift
 
-🛡️ 内容过滤：
-/blacklist add/remove/list/check, /word add/remove/list, /violations, /recalls, /filter stats
-
-🤖 AI人格：
-/persona list/switch/current
-+/persona character <音色名>
-
-⚡ 触发词管理：
-/trigger add/remove/list/config/info
-
-👥 群聊统一会话：
-/group mode/status/clear/card
-
-🚫 违禁图片管理：
-/banned add/remove/list/info/ban_image
-
-👑 管理员群聊管理：
-/admin add/remove/list/info/status
-
-🔇 禁言管理：
-/mute <用户ID> [时长], /unmute <用户ID>
-
-👥 管理员用户管理：
-/manager add/remove/list/check
-
-🎨 绘图：
-/draw <提示词>
-
-💝 打赏：
-/donate /打赏
-
-🎁 礼包领取：
-/gift help/bind/unbind/list/claim/claimall
-/gift getall/alllist (仅主人)
-
-💡 使用 /help <分类> 查看详细说明"""
+使用 /help <分类> 查看详情"""
                 elif is_admin:
-                    help_text = """📋 管理员可用命令列表：
+                    help_text = """📋 管理员命令：
 
-🐱 会话管理：
-/clear, /sessions, /stats, /new
+会话: /clear /sessions /stats /new
+过滤: /blacklist /word /violations /recalls /filter stats
+管理: /banned /mute /unmute
+功能: /draw /donate /gift
 
-🛡️ 内容过滤（管理员权限）：
-/blacklist add/remove/list/check, /word add/remove/list
-
-📊 数据查询：
-/violations [用户ID], /recalls [用户ID] [群号], /filter stats
-
-🚫 违禁图片管理（管理员权限）：
-/banned add/remove/list/info/ban_image
-
-🔇 禁言管理（管理员权限）：
-/mute <用户ID> [时长], /unmute <用户ID>
-
-🎨 绘图：
-/draw <提示词>
-
-💝 打赏：
-/donate /打赏
-
-🎁 礼包领取：
-/gift help/bind/unbind/list/claim/claimall
-
-💡 使用 /help <分类> 查看详细说明"""
+使用 /help <分类> 查看详情"""
                 else:
-                    help_text = """📋 所有用户可用命令列表：
+                    help_text = """📋 用户命令：
 
-🐱 会话管理：
-/clear, /sessions, /stats, /new
+会话: /clear /sessions /stats /new
+功能: /draw /donate /gift
 
-🎨 绘图：
-/draw <提示词>
-
-💝 打赏：
-/donate /打赏
-
-🎁 礼包领取：
-/gift help/bind/unbind/list/claim/claimall
-
-💡 使用 /help <分类> 查看详细说明"""
+使用 /help <分类> 查看详情"""
                 
             else:
                 help_text = f"未知分类：{category}\n使用 /help 查看可用分类"
@@ -2643,7 +2425,7 @@ class WebSocketAPI:
             await self.send_reply(user_id, help_text, group_id)
             
         else:
-            await self.send_reply(user_id, "使用方法：/help [分类]\n使用 /help 查看可用分类", group_id)
+            await self.send_reply(user_id, "用法: /help [分类]", group_id)
     
     async def handle_trigger_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理触发词管理命令"""
@@ -2932,7 +2714,7 @@ class WebSocketAPI:
                         added_by=str(user_id)
                     )
                     success_count += 1
-                    logger.info(f"已添加违禁图片: {image_file}")
+                    logger.info(f"添加违禁图片: {image_file}")
                 except Exception as e:
                     logger.error(f"添加违禁图片失败 {image_file}: {e}", exc_info=True)
             
@@ -3052,22 +2834,31 @@ class WebSocketAPI:
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list/info/status", group_id)
     
-    async def handle_mute_command(self, user_id: str, parts: List[str], group_id: str = None):
+    async def handle_mute_command(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
         """处理禁言命令（/mute）
         支持：
         - /mute me <秒>    # 自己禁言
         - /mute uid <秒>   # 自己禁言（uid 作为别名）
         - /mute <用户ID> [秒]  # 管理员禁言他人
+        - /mute @用户 [秒]  # 管理员通过@禁言他人
         """
         if not group_id:
             await self.send_reply(user_id, "❌ 此命令仅在群聊中可用", group_id)
             return
         
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：\n/mute me <时长(秒)>\n/mute uid <时长(秒)>\n/mute <用户ID> [时长(秒)]", group_id)
+            await self.send_reply(user_id, "使用方法：\n/mute me <时长(秒)>\n/mute <用户ID或@用户> [时长(秒)]", group_id)
             return
         
-        # 自己禁言
+        target_user = None
+        
+        # 尝试从@消息中提取用户ID
+        if data:
+            at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
+            if at_users:
+                target_user = at_users[0]
+        
+        # 自己禁言（优先检查，因为 'me' 是特殊关键字）
         if parts[1].lower() == 'me' or parts[1] == str(user_id):
             if len(parts) < 3 or not parts[2].isdigit():
                 await self.send_reply(user_id, "使用方法：/mute me <时长(秒)>", group_id)
@@ -3075,8 +2866,10 @@ class WebSocketAPI:
             target_user = str(user_id)
             duration = int(parts[2])
         else:
-            # 管理员禁言他人
-            target_user = parts[1]
+            # 如果没有从@中获取到，从命令参数中获取
+            if not target_user:
+                target_user = parts[1]
+            # 如果使用了@，时长参数在parts[2]；如果使用用户ID，时长参数也在parts[2]（如果提供）
             duration = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 300  # 默认300秒（5分钟）
         
         # 限制时长范围：1秒到2592000秒（30天）
@@ -3092,7 +2885,7 @@ class WebSocketAPI:
                 seconds = duration % 60
                 time_str = f"{minutes}分{seconds}秒" if seconds > 0 else f"{minutes}分钟"
                 await self.send_reply(user_id, f"✅ 已禁言用户 {target_user}，时长：{time_str}", group_id)
-                logger.info(f"用户 {user_id} 在群 {group_id} 禁言了用户 {target_user}，时长：{duration}秒")
+                logger.info(f"禁言: 用户{user_id} 群{group_id} 目标{target_user} 时长{duration}秒")
             else:
                 logger.error(f"禁言失败：{result.get('message', '未知错误')}")
                 await self.send_reply(user_id, f"❌ 禁言失败：{result.get('message', '未知错误')}", group_id)
@@ -3102,24 +2895,37 @@ class WebSocketAPI:
             logger.error(f"禁言用户失败: {e}", exc_info=True)
             await self.send_reply(user_id, f"❌ 禁言失败：{e}", group_id)
     
-    async def handle_unmute_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理解除禁言命令（/unmute）"""
+    async def handle_unmute_command(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
+        """处理解除禁言命令（/unmute）
+        支持：
+        - /unmute <用户ID>  # 通过用户ID解除禁言
+        - /unmute @用户     # 通过@用户解除禁言
+        """
         if not group_id:
             await self.send_reply(user_id, "❌ 此命令仅在群聊中可用", group_id)
             return
         
-        if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/unmute <用户ID>\n示例：/unmute 123456", group_id)
-            return
+        target_user = None
         
-        target_user = parts[1]
+        # 尝试从@消息中提取用户ID
+        if data:
+            at_users = tl.extract_at_users_from_message(data, self_id=data.get('self_id'))
+            if at_users:
+                target_user = at_users[0]
+        
+        # 如果没有从@中获取到，从命令参数中获取
+        if not target_user:
+            if len(parts) < 2:
+                await self.send_reply(user_id, "使用方法：/unmute <用户ID或@用户>\n示例：/unmute 123456\n示例：/unmute @用户", group_id)
+                return
+            target_user = parts[1]
         
         try:
             # 通过设置时长为0来解除禁言
             result = http_api.set_group_ban(group_id, target_user, 0)
             if result.get('status') == 'ok' or result.get('retcode') == 0:
                 await self.send_reply(user_id, f"✅ 已解除用户 {target_user} 的禁言", group_id)
-                logger.info(f"用户 {user_id} 在群 {group_id} 解除了用户 {target_user} 的禁言")
+                logger.info(f"解除禁言: 用户{user_id} 群{group_id} 目标{target_user}")
             else:
                 await self.send_reply(user_id, f"❌ 解除禁言失败：{result.get('message', '未知错误')}", group_id)
         except Exception as e:
@@ -3160,7 +2966,7 @@ class WebSocketAPI:
             try:
                 self.db.add_admin_user(target_user, 'admin', str(user_id))
                 await self.send_reply(user_id, f"✅ 已添加用户 {target_user} 为管理员", group_id)
-                logger.info(f"主人 {user_id} 添加用户 {target_user} 为管理员")
+                logger.info(f"添加管理员: 主人{user_id} 目标{target_user}")
             except Exception as e:
                 logger.error(f"添加管理员失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 添加管理员失败：{e}", group_id)
@@ -3194,7 +3000,7 @@ class WebSocketAPI:
             try:
                 self.db.remove_admin_user(target_user)
                 await self.send_reply(user_id, f"✅ 已移除用户 {target_user} 的管理员权限", group_id)
-                logger.info(f"主人 {user_id} 移除用户 {target_user} 的管理员权限")
+                logger.info(f"移除管理员: 主人{user_id} 目标{target_user}")
             except Exception as e:
                 logger.error(f"移除管理员失败: {e}", exc_info=True)
                 await self.send_reply(user_id, f"❌ 移除管理员失败：{e}", group_id)
@@ -3295,7 +3101,7 @@ class WebSocketAPI:
                     # 删除已处理的请求
                     del self.pending_friend_requests[flag]
                     await self.send_reply(user_id, f"✅ 已同意用户 {request_info['user_id']} 的好友请求", group_id)
-                    logger.info(f"✅ 已同意用户 {request_info['user_id']} 添加好友")
+                    logger.info(f"同意好友: 用户{request_info['user_id']}")
                 else:
                     await self.send_reply(user_id, f"❌ 处理好友请求失败: {result}", group_id)
                     logger.warning(f"处理好友请求失败: {result}")
@@ -3320,7 +3126,7 @@ class WebSocketAPI:
                     # 删除已处理的请求
                     del self.pending_friend_requests[flag]
                     await self.send_reply(user_id, f"❌ 已拒绝用户 {request_info['user_id']} 的好友请求，理由：{reason}", group_id)
-                    logger.info(f"❌ 已拒绝用户 {request_info['user_id']} 添加好友，理由：{reason}")
+                    logger.info(f"拒绝好友: 用户{request_info['user_id']} 理由:{reason}")
                 else:
                     await self.send_reply(user_id, f"❌ 处理好友请求失败: {result}", group_id)
                     logger.warning(f"处理好友请求失败: {result}")
@@ -3467,15 +3273,22 @@ class WebSocketAPI:
                             logger.warning(f"访问URL失败或解析失败: {index_url}, 错误: {e}")
                         
                         # 只有解析成功时才自动绑定 gift URL 到当前账号
+                        binding_id = None
                         if sequence_code:
                             note = f"自动生成_{i+1}"
                             bind_success = self.db.add_gift_binding(target_user_id, gift_url, note)
                             if bind_success:
                                 bind_success_count += 1
+                                # 获取刚插入的绑定ID
+                                bindings = self.db.get_gift_bindings(target_user_id)
+                                for binding in bindings:
+                                    if binding['gift_url'] == gift_url:
+                                        binding_id = binding['id']
+                                        break
                             else:
                                 bind_failed_count += 1
                         
-                        generated_data.append((gift_url, sequence_code))
+                        generated_data.append((gift_url, sequence_code, binding_id))
                         # 稍微延迟，确保时间戳不同
                         await asyncio.sleep(0.1)  # 增加延迟，避免请求过快
                     
@@ -3483,7 +3296,7 @@ class WebSocketAPI:
                     success_count = 0
                     failed_count = 0
                     
-                    for i, (url, seq_code) in enumerate(generated_data, 1):
+                    for i, (url, seq_code, bid) in enumerate(generated_data, 1):
                         if seq_code:
                             success_count += 1
                         else:
@@ -3495,27 +3308,28 @@ class WebSocketAPI:
                         user_display = f"用户 {target_user_id}"
                     
                     if bind_success_count > 0:
-                        result_text = f"✅ 已为{user_display}生成 {count} 个礼包URL（成功解析 {success_count} 个并自动绑定）：\n\n"
+                        result_text = f"✅ 已为{user_display}生成 {count} 个礼包URL\n\n"
                     else:
-                        result_text = f"⚠️ 已为{user_display}生成 {count} 个礼包URL（解析失败，未绑定）：\n\n"
+                        result_text = f"⚠️ 已为{user_display}生成 {count} 个礼包URL（解析失败，未绑定）\n\n"
                     
-                    for i, (gift_url, seq_code) in enumerate(generated_data, 1):
+                    # 输出序列号列表
+                    for i, (gift_url, seq_code, binding_id) in enumerate(generated_data, 1):
                         if seq_code:
-                            result_text += f"{i}. URL: {gift_url}\n"
-                            result_text += f"   序列号: {seq_code} \n\n"
+                            if binding_id:
+                                result_text += f"{i}. 编号: {binding_id} 序列号: {seq_code}\n"
+                            else:
+                                result_text += f"{i}. 序列号: {seq_code}\n"
                         else:
-                            result_text += f"{i}. URL: {gift_url}\n"
-                            result_text += f"   序列号: ❌ 解析失败（未绑定）\n\n"
+                            result_text += f"{i}. 序列号: ❌ 解析失败\n"
                     
-                    result_text += f"📊 解析统计：成功 {success_count}，失败 {failed_count}\n"
                     if bind_success_count > 0:
-                        result_text += f"📊 绑定统计：成功绑定 {bind_success_count}，失败 {bind_failed_count}\n"
+                        result_text += f"\n💡 使用提示：进入游戏->美食活动->奖品兑换->礼品卡兑换->输入序列号"
                     
                     await self.send_reply(user_id, result_text, group_id)
                     if target_user_id == str(user_id):
-                        logger.info(f"管理员 {user_id} 为自己生成了 {count} 个礼包URL，成功解析 {success_count} 个序列号，成功绑定 {bind_success_count} 个")
+                        logger.info(f"生成礼包URL: 管理员{user_id} 生成{count} 解析{success_count} 绑定{bind_success_count}")
                     else:
-                        logger.info(f"主人 {user_id} 为用户 {target_user_id} 生成了 {count} 个礼包URL，成功解析 {success_count} 个序列号，成功绑定 {bind_success_count} 个")
+                        logger.info(f"生成礼包URL: 主人{user_id} 为用户{target_user_id} 生成{count} 解析{success_count} 绑定{bind_success_count}")
                 except ValueError:
                     await self.send_reply(user_id, "❌ 数量必须是有效的整数\n使用方法：/gift generate [数量] [user_id]\n示例：/gift generate 10\n示例：/gift generate 10 123456789（仅主人）", group_id)
                 except Exception as e:
@@ -3527,7 +3341,7 @@ class WebSocketAPI:
                 # 发送帮助图片
                 # 获取当前文件所在目录（src目录）
                 current_dir = os.path.dirname(os.path.abspath(__file__))
-                # 图片应该在 src/images/GiftHelp.jpg
+                # 图片应该在 src/images/GiftHelp.png
                 image_path = os.path.join(current_dir, 'images', 'GiftHelp.png')
                 
                 if not os.path.exists(image_path):
@@ -3540,12 +3354,22 @@ class WebSocketAPI:
                         b64 = base64.b64encode(f.read()).decode('ascii')
                     file_value = f"base64://{b64}"
                     
+                    help_text = """📖 礼包绑定方式：
+
+方式一：未绑定微信(联系主人生成)
+使用 /gift generate [数量] 生成序列号
+然后在游戏中：进入游戏->美食活动->奖品兑换->礼品卡兑换->输入序列号
+
+方式二：已绑定微信
+按照图片中的步骤操作获取URL
+然后使用 /gift bind <url> [备注] 绑定URL"""
+                    
                     msg_payload = [
                         {"type": "image", "data": {"file": file_value, "summary": "[如何获取URL教程]"}},
-                        {"type": "text", "data": {"text": "\n📖 按照图片中的步骤操作即可获取礼包URL"}}
+                        {"type": "text", "data": {"text": help_text}}
                     ]
                     await self.send_reply(user_id, group_id=group_id, segments=msg_payload)
-                    logger.info(f"用户 {user_id} 查看了礼包URL获取教程")
+                    logger.info(f"查看教程: 用户{user_id}")
                 except Exception as e:
                     logger.error(f"发送帮助图片失败: {e}", exc_info=True)
                     await self.send_reply(user_id, "❌ 发送帮助图片失败，请稍后再试", group_id)
@@ -3554,7 +3378,7 @@ class WebSocketAPI:
             if action == 'bind':
                 # 绑定URL（将index URL转换为gift URL）
                 if len(parts) < 3:
-                    await self.send_reply(user_id, "使用方法：/gift bind <url> [备注]\n示例：/gift bind http://meishi.wechat.123u.com/meishi/index?openid=1529182125 主账号", group_id)
+                    await self.send_reply(user_id, "使用方法：/gift bind <url> [备注]\n示例：/gift bind 你的URL 主账号", group_id)
                     return
                 
                 input_url = parts[2].strip()
@@ -3585,7 +3409,7 @@ class WebSocketAPI:
                 if success:
                     note_text = f"\n📝 备注: {note}" if note else ""
                     await self.send_reply(user_id, f"✅ 已成功绑定URL{note_text}\n📎 {gift_url}", group_id)
-                    logger.info(f"用户 {user_id} 绑定了URL: {input_url} -> {gift_url}, 备注: {note}")
+                    logger.info(f"绑定URL: 用户{user_id} 备注:{note}")
                 else:
                     await self.send_reply(user_id, f"⚠️ URL已存在或绑定失败", group_id)
             
@@ -3603,7 +3427,7 @@ class WebSocketAPI:
                     success = self.db.remove_gift_binding(str(user_id))
                     if success:
                         await self.send_reply(user_id, "✅ 已解绑所有URL", group_id)
-                        logger.info(f"用户 {user_id} 解绑了所有URL")
+                        logger.info(f"解绑所有URL: 用户{user_id}")
                     else:
                         await self.send_reply(user_id, "⚠️ 没有找到要解绑的URL", group_id)
                 elif '-' in identifier and identifier.count('-') == 1:
@@ -3626,7 +3450,7 @@ class WebSocketAPI:
                         count = self.db.remove_gift_bindings_by_range(str(user_id), start_id, end_id)
                         if count > 0:
                             await self.send_reply(user_id, f"✅ 已批量解绑编号 {start_id}-{end_id}，共 {count} 个URL", group_id)
-                            logger.info(f"用户 {user_id} 批量解绑了编号 {start_id}-{end_id}，共 {count} 个URL")
+                            logger.info(f"批量解绑: 用户{user_id} 编号{start_id}-{end_id} 共{count}个")
                         else:
                             await self.send_reply(user_id, f"⚠️ 没有找到编号 {start_id}-{end_id} 范围内的URL", group_id)
                     except ValueError:
@@ -3637,7 +3461,7 @@ class WebSocketAPI:
                     success = self.db.remove_gift_binding(str(user_id), binding_id=binding_id)
                     if success:
                         await self.send_reply(user_id, f"✅ 已解绑编号 {binding_id} 的URL", group_id)
-                        logger.info(f"用户 {user_id} 解绑了编号 {binding_id} 的URL")
+                        logger.info(f"解绑: 用户{user_id} 编号{binding_id}")
                     else:
                         await self.send_reply(user_id, f"⚠️ 没有找到编号 {binding_id} 的URL", group_id)
                 else:
@@ -3645,7 +3469,7 @@ class WebSocketAPI:
                     success = self.db.remove_gift_binding(str(user_id), gift_url=identifier)
                     if success:
                         await self.send_reply(user_id, f"✅ 已解绑URL: {identifier}", group_id)
-                        logger.info(f"用户 {user_id} 解绑了URL: {identifier}")
+                        logger.info(f"解绑: 用户{user_id} URL:{identifier}")
                     else:
                         await self.send_reply(user_id, "⚠️ 没有找到要解绑的URL", group_id)
             
@@ -3704,7 +3528,7 @@ class WebSocketAPI:
                     
                     result_text = result_text.strip()
                     await self.send_reply(user_id, result_text, group_id)
-                    logger.info(f"主人 {user_id} 查看了所有用户的礼包URL列表")
+                    logger.info(f"查看所有URL列表: 主人{user_id}")
                 else:
                     await self.send_reply(user_id, "❌ 系统中还没有任何绑定的URL", group_id)
             
@@ -3726,24 +3550,24 @@ class WebSocketAPI:
                 
                 if ret == 0:
                     await self.send_reply(user_id, f"✅ 礼包领取成功！\n📝 {msg}", group_id)
-                    logger.info(f"用户 {user_id} 成功领取礼包，URL: {index_url}")
+                    logger.info(f"领取成功: 用户{user_id}")
                 elif ret == 1:
                     # 检查是否是未绑定账号的情况
                     if "请先绑定游戏角色" in msg:
                         # 从数据库中删除该URL绑定
                         if self.db.remove_gift_binding(str(user_id), gift_url=index_url):
                             await self.send_reply(user_id, f"⚠️ {msg}\n已自动删除该URL绑定", group_id)
-                            logger.info(f"用户 {user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                            logger.info(f"用户{user_id} URL未绑定已删除")
                         else:
                             await self.send_reply(user_id, f"⚠️ {msg}\n尝试删除绑定失败", group_id)
-                            logger.warning(f"用户 {user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                            logger.warning(f"用户{user_id} 删除绑定失败")
                     else:
                         # 已领取过的情况
                         await self.send_reply(user_id, f"⏰ {msg}", group_id)
-                        logger.info(f"用户 {user_id} 尝试领取礼包，但已领取过，URL: {index_url}")
+                        logger.info(f"用户{user_id} 已领取过")
                 else:
                     await self.send_reply(user_id, f"❌ 领取失败：{msg}", group_id)
-                    logger.warning(f"用户 {user_id} 领取礼包失败，URL: {index_url}, 返回: {result}")
+                    logger.warning(f"用户{user_id} 领取失败: {result}")
             
             elif action == 'claimall':
                 # 批量领取所有已绑定的礼包
@@ -3771,10 +3595,10 @@ class WebSocketAPI:
                             # 从数据库中删除该URL绑定
                             if self.db.remove_gift_binding(str(user_id), gift_url=index_url):
                                 unbound_count += 1
-                                logger.info(f"用户 {user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                                logger.info(f"用户{user_id} URL未绑定已删除")
                             else:
                                 failed_count += 1
-                                logger.warning(f"用户 {user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                                logger.warning(f"用户{user_id} 删除绑定失败")
                         else:
                             already_claimed_count += 1
                     else:
@@ -3786,7 +3610,7 @@ class WebSocketAPI:
                 # 简化输出，只显示统计信息
                 result_text = f"🎁 批量领取完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}"
                 await self.send_reply(user_id, result_text, group_id)
-                logger.info(f"用户 {user_id} 批量领取礼包完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}")
+                logger.info(f"批量领取完成: 用户{user_id} 成功{success_count} 已领{already_claimed_count} 删除{unbound_count} 失败{failed_count}")
             
             elif action == 'getall':
                 # 领取所有用户绑定的礼包（仅主人）
@@ -3836,11 +3660,11 @@ class WebSocketAPI:
                             if self.db.remove_gift_binding(binding_user_id, gift_url=index_url):
                                 unbound_count += 1
                                 user_stats[binding_user_id]['unbound'] += 1
-                                logger.info(f"用户 {binding_user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                                logger.info(f"用户{binding_user_id} URL未绑定已删除")
                             else:
                                 failed_count += 1
                                 user_stats[binding_user_id]['failed'] += 1
-                                logger.warning(f"用户 {binding_user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                                logger.warning(f"用户{binding_user_id} 删除绑定失败")
                         else:
                             already_claimed_count += 1
                             user_stats[binding_user_id]['already_claimed'] += 1
@@ -3866,7 +3690,7 @@ class WebSocketAPI:
                         result_text += f"   用户 {uid}：成功 {stats['success']}，已领取 {stats['already_claimed']}，未绑定已删除 {stats['unbound']}，失败 {stats['failed']}（共{total}）\n"
                 
                 await self.send_reply(user_id, result_text.strip(), group_id)
-                logger.info(f"主人 {user_id} 批量领取所有用户的礼包完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}，涉及{len(user_stats)}个用户")
+                logger.info(f"主人批量领取完成: 主人{user_id} 成功{success_count} 已领{already_claimed_count} 删除{unbound_count} 失败{failed_count} 用户{len(user_stats)}")
             
             elif action == 'delete':
                 # 删除指定URL的绑定（仅主人，不验证user_id）
@@ -3888,7 +3712,7 @@ class WebSocketAPI:
                 count = self.db.remove_gift_binding_by_url_master(gift_url)
                 if count > 0:
                     await self.send_reply(user_id, f"✅ 已删除URL绑定（共 {count} 个），URL: {gift_url}", group_id)
-                    logger.info(f"主人 {user_id} 删除了URL绑定: {gift_url}，共 {count} 个")
+                    logger.info(f"删除URL绑定: 主人{user_id} URL:{gift_url} 共{count}个")
                 else:
                     await self.send_reply(user_id, f"⚠️ 没有找到该URL的绑定: {gift_url}", group_id)
             
