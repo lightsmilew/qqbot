@@ -8,6 +8,7 @@ import asyncio
 import random
 import base64
 import requests
+from datetime import datetime, time, timezone, timedelta
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import model_api as model_api
@@ -60,6 +61,7 @@ class WebSocketAPI:
             self._initialize_all_group_cards()
         except Exception:
             pass
+        self._scheduled_task = None  # 定时任务
         logger.info("✅ WebSocketAPI 初始化完成")
     
     def _initialize_all_group_cards(self):
@@ -179,6 +181,9 @@ class WebSocketAPI:
         # 启动监听任务
         self._listen_task = asyncio.create_task(self._listen_loop())
         
+        # 启动定时任务（每天凌晨2点执行 gift getall）
+        self._scheduled_task = asyncio.create_task(self._scheduled_claim_all_gifts())
+        
         try:
             # 从消息队列消费并处理
             while True:
@@ -194,6 +199,9 @@ class WebSocketAPI:
             # 取消监听任务
             if self._listen_task and not self._listen_task.done():
                 self._listen_task.cancel()
+            # 取消定时任务
+            if self._scheduled_task and not self._scheduled_task.done():
+                self._scheduled_task.cancel()
         except asyncio.CancelledError:
             # 正常取消
             pass
@@ -201,6 +209,8 @@ class WebSocketAPI:
             logger.error(f"监听消息时出错: {e}", exc_info=True)
             if self._listen_task and not self._listen_task.done():
                 self._listen_task.cancel()
+            if self._scheduled_task and not self._scheduled_task.done():
+                self._scheduled_task.cancel()
 
     
     def _create_user_specific_context(self, session_messages, current_user_id):
@@ -229,6 +239,108 @@ class WebSocketAPI:
         except Exception as e:
             logger.error(f"❌ 创建用户特定上下文失败: {e}", exc_info=True)
             return session_messages  # 出错时返回原始消息
+    
+    async def _claim_all_gifts_auto(self):
+        """自动领取所有用户绑定的礼包（定时任务调用，不发送回复消息）"""
+        try:
+            # 获取所有用户的礼包绑定
+            all_bindings = self.db.get_all_gift_bindings()
+            if not all_bindings:
+                logger.info("⏰ 定时任务：系统中还没有任何绑定的URL")
+                return
+            
+            success_count = 0
+            already_claimed_count = 0
+            failed_count = 0
+            unbound_count = 0  # 未绑定账号的数量
+            user_stats = {}  # 统计每个用户的领取情况
+            
+            logger.info(f"⏰ 定时任务：开始为所有用户批量领取礼包（共{len(all_bindings)}个URL）...")
+            
+            for binding in all_bindings:
+                index_url = binding['gift_url']
+                binding_user_id = binding['user_id']
+                
+                # 初始化用户统计
+                if binding_user_id not in user_stats:
+                    user_stats[binding_user_id] = {
+                        'success': 0,
+                        'already_claimed': 0,
+                        'failed': 0,
+                        'unbound': 0
+                    }
+                
+                result = http_api.claim_gift(index_url)
+                ret = result.get('ret', -1)
+                msg = result.get('msg', '')
+                
+                if ret == 0:
+                    success_count += 1
+                    user_stats[binding_user_id]['success'] += 1
+                elif ret == 1:
+                    # 检查是否是未绑定账号的情况
+                    if "请先绑定游戏角色" in msg:
+                        # 从数据库中删除该URL绑定
+                        if self.db.remove_gift_binding(binding_user_id, gift_url=index_url):
+                            unbound_count += 1
+                            user_stats[binding_user_id]['unbound'] += 1
+                            logger.info(f"⏰ 定时任务：用户 {binding_user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                        else:
+                            failed_count += 1
+                            user_stats[binding_user_id]['failed'] += 1
+                            logger.warning(f"⏰ 定时任务：用户 {binding_user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                    else:
+                        already_claimed_count += 1
+                        user_stats[binding_user_id]['already_claimed'] += 1
+                else:
+                    failed_count += 1
+                    user_stats[binding_user_id]['failed'] += 1
+                
+                # 避免请求过快，稍作延迟
+                await asyncio.sleep(0.5)
+            
+            logger.info(f"⏰ 定时任务完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}，涉及{len(user_stats)}个用户")
+            
+        except Exception as e:
+            logger.error(f"⏰ 定时任务执行失败: {e}", exc_info=True)
+    
+    async def _scheduled_claim_all_gifts(self):
+        """定时任务：每天凌晨2点执行 gift getall"""
+        # 定义东八区
+        CST = timezone(timedelta(hours=8))
+        
+        while True:
+            try:
+                # 获取当前时间（东八区）
+                now = datetime.now(CST)
+                # 计算今天凌晨2点
+                target_time = now.replace(hour=2, minute=0, second=0, microsecond=0)
+                
+                # 如果今天凌晨2点已过，则计算明天凌晨2点
+                if now >= target_time:
+                    target_time += timedelta(days=1)
+                
+                # 计算需要等待的秒数
+                wait_seconds = (target_time - now).total_seconds()
+                
+                logger.info(f"⏰ 定时任务已启动，将在 {target_time.strftime('%Y-%m-%d %H:%M:%S')} 执行 gift getall（等待 {wait_seconds:.0f} 秒）")
+                
+                # 等待到目标时间
+                await asyncio.sleep(wait_seconds)
+                
+                # 执行领取任务
+                logger.info("⏰ 定时任务触发：开始执行 gift getall")
+                await self._claim_all_gifts_auto()
+                
+                # 执行完成后，继续循环计算下一次执行时间
+                
+            except asyncio.CancelledError:
+                logger.info("⏰ 定时任务已取消")
+                break
+            except Exception as e:
+                logger.error(f"⏰ 定时任务出错: {e}", exc_info=True)
+                # 出错后等待1小时再重试
+                await asyncio.sleep(3600)
     
 
 
@@ -2274,9 +2386,11 @@ class WebSocketAPI:
                     help_text += """
 
 👑 管理员/主人专用命令：
-/gift generate [数量]  # 批量生成并自动绑定礼包URL（使用自己的user_id）
-                       # openid格式：user_id + 时间戳（毫秒）+ 序号
-                       # 生成后会自动绑定到当前账号，无需手动绑定"""
+/gift generate [数量] [user_id]  # 批量生成并自动绑定礼包URL
+                                 # 如果不指定user_id，则使用当前用户的ID
+                                 # 如果指定user_id，则绑定到指定用户（仅主人可用）
+                                 # openid格式：user_id + 时间戳（毫秒）+ 序号
+                                 # 生成后会自动绑定到指定账号，无需手动绑定"""
                 
                 help_text += """
 
@@ -2289,7 +2403,8 @@ class WebSocketAPI:
                 
                 if is_admin:
                     help_text += """
-6. 管理员可以使用 /gift generate 批量生成礼包URL（使用自己的user_id，openid = user_id + 时间戳），生成后会自动绑定到当前账号"""
+6. 管理员可以使用 /gift generate [数量] 为自己批量生成礼包URL（openid = user_id + 时间戳），生成后会自动绑定到当前账号
+7. 主人可以使用 /gift generate [数量] [user_id] 为指定用户批量生成礼包URL"""
                 
                 user_level_for_help = self.db.get_user_level(str(user_id))
                 is_master_for_help = user_level_for_help == 'master'
@@ -2311,7 +2426,8 @@ class WebSocketAPI:
                 
                 if is_admin:
                     help_text += """
-/gift generate 10                             # 为自己生成10个礼包URL"""
+/gift generate 10                             # 为自己生成10个礼包URL
+/gift generate 10 123456789                    # 为指定用户生成10个礼包URL（仅主人）"""
                 
                 if is_master_for_help:
                     help_text += """
@@ -3277,13 +3393,36 @@ class WebSocketAPI:
                     await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
                     return
                 
-                # 批量生成礼包URL（使用发送命令的用户ID）
+                # 批量生成礼包URL
                 try:
-                    # 数量参数：如果提供了参数，使用它；否则默认为1
+                    # 解析参数：数量 [user_id]
+                    count = 1
+                    target_user_id = str(user_id)  # 默认使用发送命令的用户ID
+                    
                     if len(parts) > 2:
-                        count = int(parts[2].strip())
-                    else:
-                        count = 1
+                        # 尝试解析第一个参数为数量
+                        try:
+                            count = int(parts[2].strip())
+                            # 如果还有第三个参数，则作为user_id
+                            if len(parts) > 3:
+                                specified_user_id = parts[3].strip()
+                                # 检查权限：只有主人才能为其他人生成
+                                if specified_user_id != str(user_id):
+                                    user_level = self.db.get_user_level(str(user_id))
+                                    if user_level != 'master':
+                                        await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                                        return
+                                target_user_id = specified_user_id
+                        except ValueError:
+                            # 如果第一个参数不是数字，可能是user_id（数量默认为1）
+                            specified_user_id = parts[2].strip()
+                            # 检查权限：只有主人才能为其他人生成
+                            if specified_user_id != str(user_id):
+                                user_level = self.db.get_user_level(str(user_id))
+                                if user_level != 'master':
+                                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                                    return
+                            target_user_id = specified_user_id
                     
                     if count <= 0 or count > 100:
                         await self.send_reply(user_id, "❌ 生成数量必须在1-100之间", group_id)
@@ -3293,7 +3432,6 @@ class WebSocketAPI:
                     import re
                     index_base_url = "http://meishi.wechat.123u.com/meishi/index"  # 获取序列号的URL
                     gift_base_url = "http://meishi.wechat.123u.com/meishi/gift"  # 领取礼包的URL
-                    target_user_id = str(user_id)  # 使用发送命令的用户ID
                     generated_data = []  # 存储 (gift_url, sequence_code) 元组
                     bind_success_count = 0
                     bind_failed_count = 0
@@ -3351,10 +3489,15 @@ class WebSocketAPI:
                         else:
                             failed_count += 1
                     
-                    if bind_success_count > 0:
-                        result_text = f"✅ 已为您生成 {count} 个礼包URL（成功解析 {success_count} 个并自动绑定）：\n\n"
+                    if target_user_id == str(user_id):
+                        user_display = "您"
                     else:
-                        result_text = f"⚠️ 已为您生成 {count} 个礼包URL（解析失败，未绑定）：\n\n"
+                        user_display = f"用户 {target_user_id}"
+                    
+                    if bind_success_count > 0:
+                        result_text = f"✅ 已为{user_display}生成 {count} 个礼包URL（成功解析 {success_count} 个并自动绑定）：\n\n"
+                    else:
+                        result_text = f"⚠️ 已为{user_display}生成 {count} 个礼包URL（解析失败，未绑定）：\n\n"
                     
                     for i, (gift_url, seq_code) in enumerate(generated_data, 1):
                         if seq_code:
@@ -3369,9 +3512,12 @@ class WebSocketAPI:
                         result_text += f"📊 绑定统计：成功绑定 {bind_success_count}，失败 {bind_failed_count}\n"
                     
                     await self.send_reply(user_id, result_text, group_id)
-                    logger.info(f"管理员 {user_id} 为自己生成了 {count} 个礼包URL，成功解析 {success_count} 个序列号，成功绑定 {bind_success_count} 个")
+                    if target_user_id == str(user_id):
+                        logger.info(f"管理员 {user_id} 为自己生成了 {count} 个礼包URL，成功解析 {success_count} 个序列号，成功绑定 {bind_success_count} 个")
+                    else:
+                        logger.info(f"主人 {user_id} 为用户 {target_user_id} 生成了 {count} 个礼包URL，成功解析 {success_count} 个序列号，成功绑定 {bind_success_count} 个")
                 except ValueError:
-                    await self.send_reply(user_id, "❌ 数量必须是有效的整数\n使用方法：/gift generate [数量]\n示例：/gift generate 10", group_id)
+                    await self.send_reply(user_id, "❌ 数量必须是有效的整数\n使用方法：/gift generate [数量] [user_id]\n示例：/gift generate 10\n示例：/gift generate 10 123456789（仅主人）", group_id)
                 except Exception as e:
                     logger.error(f"生成礼包URL失败: {e}", exc_info=True)
                     await self.send_reply(user_id, f"❌ 生成失败：{str(e)}", group_id)
@@ -3582,8 +3728,19 @@ class WebSocketAPI:
                     await self.send_reply(user_id, f"✅ 礼包领取成功！\n📝 {msg}", group_id)
                     logger.info(f"用户 {user_id} 成功领取礼包，URL: {index_url}")
                 elif ret == 1:
-                    await self.send_reply(user_id, f"⏰ {msg}", group_id)
-                    logger.info(f"用户 {user_id} 尝试领取礼包，但已领取过，URL: {index_url}")
+                    # 检查是否是未绑定账号的情况
+                    if "请先绑定游戏角色" in msg:
+                        # 从数据库中删除该URL绑定
+                        if self.db.remove_gift_binding(str(user_id), gift_url=index_url):
+                            await self.send_reply(user_id, f"⚠️ {msg}\n已自动删除该URL绑定", group_id)
+                            logger.info(f"用户 {user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                        else:
+                            await self.send_reply(user_id, f"⚠️ {msg}\n尝试删除绑定失败", group_id)
+                            logger.warning(f"用户 {user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                    else:
+                        # 已领取过的情况
+                        await self.send_reply(user_id, f"⏰ {msg}", group_id)
+                        logger.info(f"用户 {user_id} 尝试领取礼包，但已领取过，URL: {index_url}")
                 else:
                     await self.send_reply(user_id, f"❌ 领取失败：{msg}", group_id)
                     logger.warning(f"用户 {user_id} 领取礼包失败，URL: {index_url}, 返回: {result}")
@@ -3598,16 +3755,28 @@ class WebSocketAPI:
                 success_count = 0
                 already_claimed_count = 0
                 failed_count = 0
+                unbound_count = 0  # 未绑定账号的数量
                 
                 for binding in bindings:
                     index_url = binding['gift_url']
                     result = http_api.claim_gift(index_url)
                     ret = result.get('ret', -1)
+                    msg = result.get('msg', '')
                     
                     if ret == 0:
                         success_count += 1
                     elif ret == 1:
-                        already_claimed_count += 1
+                        # 检查是否是未绑定账号的情况
+                        if "请先绑定游戏角色" in msg:
+                            # 从数据库中删除该URL绑定
+                            if self.db.remove_gift_binding(str(user_id), gift_url=index_url):
+                                unbound_count += 1
+                                logger.info(f"用户 {user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                            else:
+                                failed_count += 1
+                                logger.warning(f"用户 {user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                        else:
+                            already_claimed_count += 1
                     else:
                         failed_count += 1
                     
@@ -3615,9 +3784,9 @@ class WebSocketAPI:
                     await asyncio.sleep(0.5)
                 
                 # 简化输出，只显示统计信息
-                result_text = f"🎁 批量领取完成：成功 {success_count}，已领取 {already_claimed_count}，失败 {failed_count}"
+                result_text = f"🎁 批量领取完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}"
                 await self.send_reply(user_id, result_text, group_id)
-                logger.info(f"用户 {user_id} 批量领取礼包完成：成功 {success_count}，已领取 {already_claimed_count}，失败 {failed_count}")
+                logger.info(f"用户 {user_id} 批量领取礼包完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}")
             
             elif action == 'getall':
                 # 领取所有用户绑定的礼包（仅主人）
@@ -3635,6 +3804,7 @@ class WebSocketAPI:
                 success_count = 0
                 already_claimed_count = 0
                 failed_count = 0
+                unbound_count = 0  # 未绑定账号的数量
                 user_stats = {}  # 统计每个用户的领取情况
                 
                 result_text = f"🎁 开始为所有用户批量领取礼包（共{len(all_bindings)}个URL）...\n\n"
@@ -3648,18 +3818,32 @@ class WebSocketAPI:
                         user_stats[binding_user_id] = {
                             'success': 0,
                             'already_claimed': 0,
-                            'failed': 0
+                            'failed': 0,
+                            'unbound': 0
                         }
                     
                     result = http_api.claim_gift(index_url)
                     ret = result.get('ret', -1)
+                    msg = result.get('msg', '')
                     
                     if ret == 0:
                         success_count += 1
                         user_stats[binding_user_id]['success'] += 1
                     elif ret == 1:
-                        already_claimed_count += 1
-                        user_stats[binding_user_id]['already_claimed'] += 1
+                        # 检查是否是未绑定账号的情况
+                        if "请先绑定游戏角色" in msg:
+                            # 从数据库中删除该URL绑定
+                            if self.db.remove_gift_binding(binding_user_id, gift_url=index_url):
+                                unbound_count += 1
+                                user_stats[binding_user_id]['unbound'] += 1
+                                logger.info(f"用户 {binding_user_id} 的URL未绑定账号，已从数据库删除，URL: {index_url}")
+                            else:
+                                failed_count += 1
+                                user_stats[binding_user_id]['failed'] += 1
+                                logger.warning(f"用户 {binding_user_id} 的URL未绑定账号，但删除绑定失败，URL: {index_url}")
+                        else:
+                            already_claimed_count += 1
+                            user_stats[binding_user_id]['already_claimed'] += 1
                     else:
                         failed_count += 1
                         user_stats[binding_user_id]['failed'] += 1
@@ -3671,17 +3855,18 @@ class WebSocketAPI:
                 result_text += f"📊 总体统计：\n"
                 result_text += f"   ✅ 成功：{success_count}\n"
                 result_text += f"   ⏰ 已领取：{already_claimed_count}\n"
+                result_text += f"   ⚠️ 未绑定已删除：{unbound_count}\n"
                 result_text += f"   ❌ 失败：{failed_count}\n\n"
                 
                 # 显示每个用户的统计（如果有多个用户）
                 if len(user_stats) > 1:
                     result_text += f"📋 各用户统计（共{len(user_stats)}个用户）：\n"
                     for uid, stats in user_stats.items():
-                        total = stats['success'] + stats['already_claimed'] + stats['failed']
-                        result_text += f"   用户 {uid}：成功 {stats['success']}，已领取 {stats['already_claimed']}，失败 {stats['failed']}（共{total}）\n"
+                        total = stats['success'] + stats['already_claimed'] + stats['unbound'] + stats['failed']
+                        result_text += f"   用户 {uid}：成功 {stats['success']}，已领取 {stats['already_claimed']}，未绑定已删除 {stats['unbound']}，失败 {stats['failed']}（共{total}）\n"
                 
                 await self.send_reply(user_id, result_text.strip(), group_id)
-                logger.info(f"主人 {user_id} 批量领取所有用户的礼包完成：成功 {success_count}，已领取 {already_claimed_count}，失败 {failed_count}，涉及{len(user_stats)}个用户")
+                logger.info(f"主人 {user_id} 批量领取所有用户的礼包完成：成功 {success_count}，已领取 {already_claimed_count}，未绑定已删除 {unbound_count}，失败 {failed_count}，涉及{len(user_stats)}个用户")
             
             elif action == 'delete':
                 # 删除指定URL的绑定（仅主人，不验证user_id）

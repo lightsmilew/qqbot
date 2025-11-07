@@ -313,24 +313,23 @@ def claim_gift(gift_url: str):
     
     Returns:
         API响应结果，格式: {"ret": int, "msg": str}
-        ret: 0 表示成功，1 表示已领取过，其他值表示失败
+        ret: 0 表示成功，1 表示已领取过或未绑定账号，其他值表示失败
     """
     try:
         response = requests.get(gift_url, timeout=10)
-        # 如果状态码是200，表示已领取过（不解析JSON）
-        if response.status_code == 200:
-            # 关闭响应连接，避免输出 Response [200]
+        # 尝试解析JSON响应（无论状态码是什么）
+        try:
+            result = response.json()
             response.close()
-            return {"ret": 1, "msg": "已领取过"}
-        else:
-            # 非200状态码，尝试解析JSON（可能是成功或失败的响应）
-            try:
-                result = response.json()
-                response.close()
-                return result
-            except (ValueError, requests.exceptions.JSONDecodeError):
-                # 无法解析为JSON，返回错误
-                response.close()
+            return result
+        except (ValueError, requests.exceptions.JSONDecodeError):
+            # 无法解析为JSON，根据状态码判断
+            response.close()
+            if response.status_code == 200:
+                # 状态码200但无法解析JSON，可能是已领取过
+                logger.warning(f"领取礼包: HTTP状态码 200，但无法解析JSON, URL: {gift_url}")
+                return {"ret": 1, "msg": "已领取过"}
+            else:
                 logger.warning(f"领取礼包失败: HTTP状态码 {response.status_code}，且无法解析JSON, URL: {gift_url}")
                 return {"ret": -1, "msg": f"请求失败: HTTP {response.status_code}"}
             
