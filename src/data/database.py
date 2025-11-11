@@ -1235,6 +1235,119 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"清除群聊会话失败: {e}", exc_info=True)
             return False
+    
+    def get_session_info(self, session_id: str) -> Dict:
+        """获取会话信息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT s.session_id, s.user_id, s.group_id, s.session_type, 
+                       s.created_at, s.updated_at, u.nickname, u.card
+                FROM sessions s
+                LEFT JOIN users u ON s.user_id = u.user_id
+                WHERE s.session_id = ?
+            ''', (session_id,))
+            
+            result = cursor.fetchone()
+            if result:
+                return {
+                    'session_id': result[0],
+                    'user_id': result[1],
+                    'group_id': result[2],
+                    'session_type': result[3],
+                    'created_at': result[4],
+                    'updated_at': result[5],
+                    'nickname': result[6],
+                    'card': result[7]
+                }
+            return {}
+    
+    def clear_group_conversation(self, group_id: str) -> bool:
+        """清除群聊统一会话（删除消息和会话记录）"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                # 删除群聊统一会话的所有消息
+                cursor.execute('''
+                    DELETE FROM messages 
+                    WHERE session_id IN (
+                        SELECT session_id FROM sessions 
+                        WHERE group_id = ? AND is_group_conversation = 1
+                    )
+                ''', (group_id,))
+                
+                # 删除群聊统一会话记录
+                cursor.execute('''
+                    DELETE FROM sessions 
+                    WHERE group_id = ? AND is_group_conversation = 1
+                ''', (group_id,))
+                
+                conn.commit()
+                return True
+        except Exception as e:
+            logger.error(f"清除群聊统一会话失败: {e}", exc_info=True)
+            return False
+    
+    def get_session_stats(self, user_id: str) -> Dict:
+        """获取用户会话统计信息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            
+            # 总会话数
+            cursor.execute('''
+                SELECT COUNT(*) FROM sessions WHERE user_id = ?
+            ''', (user_id,))
+            total_sessions = cursor.fetchone()[0]
+            
+            # 活跃会话数
+            cursor.execute('''
+                SELECT COUNT(*) FROM sessions WHERE user_id = ? AND is_active = 1
+            ''', (user_id,))
+            active_sessions = cursor.fetchone()[0]
+            
+            # 总消息数
+            cursor.execute('''
+                SELECT COUNT(*) FROM messages m
+                JOIN sessions s ON m.session_id = s.session_id
+                WHERE s.user_id = ?
+            ''', (user_id,))
+            total_messages = cursor.fetchone()[0]
+            
+            # 最近活跃时间
+            cursor.execute('''
+                SELECT MAX(updated_at) FROM sessions WHERE user_id = ?
+            ''', (user_id,))
+            last_active = cursor.fetchone()[0]
+            
+            return {
+                'total_sessions': total_sessions,
+                'active_sessions': active_sessions,
+                'total_messages': total_messages,
+                'last_active': last_active
+            }
+    
+    def search_messages(self, user_id: str, keyword: str, limit: int = 20) -> List[Dict]:
+        """搜索用户消息"""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT m.content, m.created_at, s.session_id, s.group_id
+                FROM messages m
+                JOIN sessions s ON m.session_id = s.session_id
+                WHERE s.user_id = ? AND m.content LIKE ?
+                ORDER BY m.created_at DESC
+                LIMIT ?
+            ''', (user_id, f'%{keyword}%', limit))
+            
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    'content': row[0],
+                    'created_at': row[1],
+                    'session_id': row[2],
+                    'group_id': row[3]
+                })
+            return results
 
     def get_message_content_by_id(self, message_id: str) -> Optional[str]:
         """通过消息ID获取缓存中的文本内容（便捷方法）。"""

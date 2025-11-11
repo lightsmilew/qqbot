@@ -3,7 +3,10 @@ from openai import BadRequestError
 from typing import List, Dict, Optional
 from logger_config import get_logger
 from config import MAX_CONTEXT_LENGTH
-
+from config import DEEPSEEK_BASE_URL
+from config import DOUBAO_BASE_URL
+from config import DOUBAO_MODEL
+from config import DOUBAO_IMAGE_MODEL
 # 获取日志记录器
 logger = get_logger('model_api')
 
@@ -116,8 +119,8 @@ prompts = {
 }
 class MODELAPI:
     def __init__(self, deepseek_api_key: str, doubao_api_key: str):
-        self.deepseek_client = OpenAI(api_key=deepseek_api_key,base_url="https://api.deepseek.com")
-        self.doubao_client = OpenAI(api_key=doubao_api_key,base_url="https://ark.cn-beijing.volces.com/api/v3")
+        self.deepseek_client = OpenAI(api_key=deepseek_api_key,base_url=DEEPSEEK_BASE_URL)
+        self.doubao_client = OpenAI(api_key=doubao_api_key,base_url=DOUBAO_BASE_URL)
         # 从配置文件读取默认人格
         try:
             from config import DEFAULT_PERSONA
@@ -308,7 +311,6 @@ class MODELAPI:
         try:
             # 获取模型名称
             try:
-                from config import DOUBAO_MODEL
                 model_name = DOUBAO_MODEL
             except ImportError:
                 model_name = "doubao-seed-1-6-vision-250815"  # 默认模型
@@ -415,7 +417,7 @@ class MODELAPI:
             prompt: 文本提示词
             size: 图片尺寸，形如 "1024x1024"
             response_format: 返回格式，"url" 或 "b64_json"
-            model: 模型名称，默认读取配置 DOUBAO_T2I_MODEL 或使用内置默认
+            model: 模型名称，默认读取配置 DOUBAO_IMAGE_MODEL 或使用内置默认
 
         Returns:
             当 response_format 为 "url" 时返回图片URL；为 "b64_json" 时返回base64字符串；失败返回错误提示。
@@ -423,11 +425,7 @@ class MODELAPI:
         try:
             # 读取默认模型
             if not model:
-                try:
-                    from config import DOUBAO_T2I_MODEL
-                    model = DOUBAO_T2I_MODEL
-                except ImportError:
-                    model = "doubao-seedream-3-0-t2i-250415"
+                    model = DOUBAO_IMAGE_MODEL
 
             resp = self.doubao_client.images.generate(
                 model=model,

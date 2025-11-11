@@ -12,12 +12,12 @@ HTTP_URL = "http://120.48.44.110:3000"
 
 # DeepSeek API 配置
 DEEPSEEK_API_KEY = "sk-926cb69d2ef9457fa581fd6eb8fe9444"
-
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 # 豆包API 配置
 DOUBAO_API_KEY = "4c131648-3844-43f5-b621-472af19c75e3"
-DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"  # 豆包模型名称
 DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"  # 豆包API基础URL
-
+DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"  # 豆包识图模型名称
+DOUBAO_IMAGE_MODEL = "doubao-seedream-3-0-t2i-250415"
 # 主人账号配置
 MASTER_USER_ID = "1529182157"  # 主人账号ID，可以修改为其他账号
 

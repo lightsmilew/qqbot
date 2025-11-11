@@ -154,8 +154,8 @@ def extract_card_from_comment(comment: str) -> str:
         if not answer_part:
             return ''
         
-        # 从答案部分提取群名片（提取第一个部分，以空格、逗号等分隔）
-        pattern = r'^([^\s,/\。|\t]+)'
+        # 从答案部分提取群名片（提取第一个部分，以空格、逗号等分隔；支持中文逗号，忽略前导多空格）
+        pattern = r'^\s*([^\s,，/。|\t]+)'
         match = re.match(pattern, answer_part)
         
         if match:
@@ -168,9 +168,9 @@ def extract_card_from_comment(comment: str) -> str:
     
     # 如果没有换行符，按原来的逻辑处理
     # 使用正则表达式匹配第一个部分（群名片）
-    # 分隔符：空格、逗号、/、。、|、制表符
+    # 分隔符：空格、逗号（含中文逗号），/、。、|、制表符；忽略前导多空格
     # 匹配模式：提取第一个非分隔符的连续字符
-    pattern = r'^([^\s,/\。|\t]+)'
+    pattern = r'^\s*([^\s,，/。|\t]+)'
     match = re.match(pattern, comment)
     
     if match:

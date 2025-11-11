@@ -79,15 +79,10 @@ class SessionManager:
     def get_group_conversation_context(self, group_id: str) -> List[Dict]:
         """获取群聊统一会话的对话上下文，包含多用户消息"""
         messages = self.db.get_group_conversation_messages(group_id, self.max_context_length)
-        
-        # 应用内容过滤
-        from content_filter import ContentFilter
-        content_filter = ContentFilter()
-        filtered_messages = content_filter.filter_group_conversation(group_id, messages)
-        
+
         # 转换为AI模型需要的格式，包含用户身份信息
         context = []
-        for msg in filtered_messages:
+        for msg in messages:
             if msg['role'] == 'user':
                 # 为用户消息添加身份标识
                 user_name = msg.get('card') or msg.get('nickname') or f"用户{msg.get('user_id', '')}"
@@ -158,35 +153,13 @@ class SessionManager:
     
     def get_session_info(self, session_id: str) -> Dict:
         """获取会话信息"""
-        with self.db.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT s.session_id, s.user_id, s.group_id, s.session_type, 
-                       s.created_at, s.updated_at, u.nickname, u.card
-                FROM sessions s
-                LEFT JOIN users u ON s.user_id = u.user_id
-                WHERE s.session_id = ?
-            ''', (session_id,))
-            
-            result = cursor.fetchone()
-            if result:
-                return {
-                    'session_id': result[0],
-                    'user_id': result[1],
-                    'group_id': result[2],
-                    'session_type': result[3],
-                    'created_at': result[4],
-                    'updated_at': result[5],
-                    'nickname': result[6],
-                    'card': result[7]
-                }
-            return {}
+        return self.db.get_session_info(session_id)
     
     def clear_session(self, user_id: str, group_id: str = None):
         """清除用户会话"""
         try:
-            # 如果是群聊统一会话模式，清除整个群聊的会话
-            if group_id and self.enable_group_conversation:
+            # 如果是群聊，清除整个群聊的会话
+            if group_id:
                 return self.clear_group_conversation(group_id)
             
             # 普通会话清除
@@ -202,25 +175,7 @@ class SessionManager:
     def clear_group_conversation(self, group_id: str):
         """清除群聊统一会话"""
         try:
-            with self.db.get_connection() as conn:
-                cursor = conn.cursor()
-                # 删除群聊统一会话的所有消息
-                cursor.execute('''
-                    DELETE FROM messages 
-                    WHERE session_id IN (
-                        SELECT session_id FROM sessions 
-                        WHERE group_id = ? AND is_group_conversation = 1
-                    )
-                ''', (group_id,))
-                
-                # 删除群聊统一会话记录
-                cursor.execute('''
-                    DELETE FROM sessions 
-                    WHERE group_id = ? AND is_group_conversation = 1
-                ''', (group_id,))
-                
-                conn.commit()
-                return True
+            return self.db.clear_group_conversation(group_id)
         except Exception as e:
             logger.error(f"❌ 清除群聊统一会话失败: {e}", exc_info=True)
             return False
@@ -235,64 +190,11 @@ class SessionManager:
     
     def get_session_stats(self, user_id: str) -> Dict:
         """获取用户会话统计信息"""
-        with self.db.get_connection() as conn:
-            cursor = conn.cursor()
-            
-            # 总会话数
-            cursor.execute('''
-                SELECT COUNT(*) FROM sessions WHERE user_id = ?
-            ''', (user_id,))
-            total_sessions = cursor.fetchone()[0]
-            
-            # 活跃会话数
-            cursor.execute('''
-                SELECT COUNT(*) FROM sessions WHERE user_id = ? AND is_active = 1
-            ''', (user_id,))
-            active_sessions = cursor.fetchone()[0]
-            
-            # 总消息数
-            cursor.execute('''
-                SELECT COUNT(*) FROM messages m
-                JOIN sessions s ON m.session_id = s.session_id
-                WHERE s.user_id = ?
-            ''', (user_id,))
-            total_messages = cursor.fetchone()[0]
-            
-            # 最近活跃时间
-            cursor.execute('''
-                SELECT MAX(updated_at) FROM sessions WHERE user_id = ?
-            ''', (user_id,))
-            last_active = cursor.fetchone()[0]
-            
-            return {
-                'total_sessions': total_sessions,
-                'active_sessions': active_sessions,
-                'total_messages': total_messages,
-                'last_active': last_active
-            }
+        return self.db.get_session_stats(user_id)
     
     def search_messages(self, user_id: str, keyword: str, limit: int = 20) -> List[Dict]:
         """搜索用户消息"""
-        with self.db.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT m.content, m.created_at, s.session_id, s.group_id
-                FROM messages m
-                JOIN sessions s ON m.session_id = s.session_id
-                WHERE s.user_id = ? AND m.content LIKE ?
-                ORDER BY m.created_at DESC
-                LIMIT ?
-            ''', (user_id, f'%{keyword}%', limit))
-            
-            results = []
-            for row in cursor.fetchall():
-                results.append({
-                    'content': row[0],
-                    'created_at': row[1],
-                    'session_id': row[2],
-                    'group_id': row[3]
-                })
-            return results
+        return self.db.search_messages(user_id, keyword, limit)
     
     def cleanup_old_data(self, days: int = 30):
         """清理旧数据"""
