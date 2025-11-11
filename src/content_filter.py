@@ -149,8 +149,8 @@ class ContentFilter:
             else:
                 # 记录违规行为
                 self.record_violation(
-                    user_id, group_id, 'banned_word', 
-                    content, ','.join(filter_result['matched_words']), 
+                    user_id, group_id, content,
+                    'banned_word', ','.join(filter_result['matched_words']),
                     filter_result['severity']
                 )
                 

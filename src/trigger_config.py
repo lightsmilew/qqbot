@@ -86,7 +86,6 @@ class TriggerConfig:
             'keyword_trigger': self.check_keyword_trigger(content),
             'command_trigger': self.check_command_trigger(content)
         }
-        print("at_trigger:", results['at_trigger'])
         # 判断是否应该触发
         should_trigger = (
             results['at_trigger'] or 
