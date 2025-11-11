@@ -54,50 +54,27 @@ class WebSocketAPI:
         self.voice_character = 'lucy-voice-suxinjiejie'
         # 待审批的好友请求 {flag: {'user_id': str, 'comment': str, 'time': str}}
         self.pending_friend_requests = {}
-        self._cards_initialized = False  # 标记群名片是否已初始化
-        self._cards_init_success = False  # 标记群名片初始化是否成功（返回了非空字典）
-        # 延迟初始化群名片，在首次使用时初始化（如果初始化失败，会在使用时重试）
+        # 启动时一次性初始化群名片
         try:
             self._initialize_all_group_cards()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"初始化群名片失败，将使用默认群名片: {e}", exc_info=True)
         self._scheduled_task = None  # 定时任务
         logger.info("✅ WebSocketAPI 初始化完成")
     
     def _initialize_all_group_cards(self):
-        """初始化所有群的群名片"""
+        """初始化所有群的群名片（单次拉取）"""
         try:
-            group_cards = http_api.initialize_group_cards()
-            if group_cards:
-                self.bot_cards.update(group_cards)
-                self._cards_initialized = True
-                self._cards_init_success = True  # 标记为成功初始化
-            else:
-                self._cards_initialized = True  # 标记为已尝试
-                self._cards_init_success = False  # 标记为未成功
-        except Exception:
-            self._cards_initialized = True  # 标记为已尝试
-            self._cards_init_success = False  # 标记为未成功
+            group_cards = http_api.initialize_group_cards() or {}
+            self.bot_cards = group_cards
+            logger.info(f"✅ 群名片初始化完成：共加载 {len(self.bot_cards)} 个群")
+        except Exception as e:
+            logger.error(f"❌ 群名片初始化异常: {e}", exc_info=True)
     
     def get_bot_card(self, group_id: str = None) -> str:
         """获取指定群的机器人群名片"""
-        # 如果还没有初始化过，先尝试初始化
-        if not self._cards_initialized:
-            try:
-                self._initialize_all_group_cards()
-            except Exception:
-                pass
-        
         if group_id:
-            if group_id not in self.bot_cards:
-                # 如果初始化成功（返回了非空字典），对于不在字典中的群，直接使用默认群名片
-                # 如果初始化失败或返回空字典，尝试动态更新
-                if not self._cards_init_success:
-                    # 初始化未成功，尝试动态更新
-                    self.update_bot_card(group_id)
-                else:
-                    # 初始化成功但该群不在字典中（可能是新加入的群），使用默认群名片
-                    self.bot_cards[group_id] = self.default_bot_card
+            # 启动时已进行一次性初始化；若不存在则直接返回默认群名片，不再进行动态请求
             return self.bot_cards.get(group_id, self.default_bot_card)
         return self.default_bot_card
     
