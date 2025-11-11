@@ -2180,7 +2180,7 @@ class WebSocketAPI:
             # 显示主帮助菜单（根据权限显示不同内容）
             help_text = """🤖 QQ机器人帮助
 
-使用 /help <分类> 查看命令：
+使用 /help <分类> 或 /help all 查看命令：
 
 📋 基础命令：
 /help session - 会话管理
@@ -2376,6 +2376,7 @@ class WebSocketAPI:
 AI: /persona /trigger
 群聊: /group /admin /manager
 管理: /banned /mute /unmute
+数据: /summary
 功能: /draw /donate /gift
 
 使用 /help <分类> 查看详情"""
@@ -2385,6 +2386,7 @@ AI: /persona /trigger
 会话: /clear /sessions /stats /new
 过滤: /blacklist /word /violations /recalls /filter stats
 管理: /banned /mute /unmute
+数据: /summary
 功能: /draw /donate /gift
 
 使用 /help <分类> 查看详情"""
@@ -2392,6 +2394,7 @@ AI: /persona /trigger
                     help_text = """📋 用户命令：
 
 会话: /clear /sessions /stats /new
+数据: /summary
 功能: /draw /donate /gift
 
 使用 /help <分类> 查看详情"""
@@ -2402,7 +2405,7 @@ AI: /persona /trigger
             await self.send_reply(user_id, help_text, group_id)
             
         else:
-            await self.send_reply(user_id, "用法: /help [分类]", group_id)
+            await self.send_reply(user_id, "用法: /help [分类] 或 /help all", group_id)
     
     async def handle_trigger_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理触发词管理命令"""
