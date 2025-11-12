@@ -366,7 +366,10 @@ class WebSocketAPI:
                     if replied_message_content:
                         logger.debug(f"[私聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
         
-        # 如果存在被回复的消息，将其内容附加到当前消息前
+        # 保存当前消息内容（不包含被回复的消息内容），用于过滤检测
+        current_content = content
+        
+        # 如果存在被回复的消息，将其内容附加到当前消息前（用于日志和记录）
         if replied_message_content:
             content = f"[回复消息: {replied_message_content}] {content}".strip()
         
@@ -378,22 +381,26 @@ class WebSocketAPI:
         
         # 自我禁言：除了解禁命令外全部忽略
         if getattr(self, 'self_muted', False):
-            text = (content or '').strip()
+            text = (current_content or '').strip()
             allow_cmds = ['/botmute']
             if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
                 return
 
-        # 记录消息内容和ID
+        # 记录消息内容和ID（记录完整内容，包含被回复的消息）
         message_id = data.get('message_id')
         if message_id and content:
             self.db.cache_message(str(message_id), user_id, None, content)
         
         # 内容过滤检查（跳过命令）
-        if not tl.is_management_command(content):
-            filter_result = self.content_filter.filter_content(user_id, content)
+        # 只检测当前消息的内容，不包括被回复的消息内容
+        # current_content 只包含当前消息内容，不包含被回复的消息内容
+        if not tl.is_management_command(current_content):
+            filter_result = self.content_filter.filter_content(
+                user_id, current_content, None
+            )
             if not filter_result['allowed']:
                 logger.warning(f"内容被过滤: {filter_result['reason']}")
-                # 记录违规行为
+                # 记录违规行为（记录完整内容，包含被回复的消息）
                 self.content_filter.record_violation(
                     user_id, None, content, 'banned_word', 
                     ','.join(filter_result['matched_words']), filter_result['severity']
@@ -406,45 +413,45 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "消息包含敏感内容，已被过滤喵~", None)
                     return
         
-        # 图片违禁检测
-        if image_urls:
-            # 从消息数据中提取图片文件名
-            image_files = self.extract_image_files_from_message(data)
-            for image_file in image_files:
-                if image_file:
-                    # 检查是否为违禁图
-                    image_check = self.content_filter.check_banned_image(
-                        image_file, user_id, None
+        # 图片违禁检测（只检测当前消息的图片，不包括被回复消息中的图片）
+        # extract_image_files_from_message 只从消息段中提取图片
+        # 回复消息中的图片不会出现在消息段中，所以这里只会提取当前消息的图片
+        image_files = self.extract_image_files_from_message(data)
+        for image_file in image_files:
+            if image_file:
+                # 检查是否为违禁图
+                image_check = self.content_filter.check_banned_image(
+                    image_file, user_id, None
+                )
+                
+                if image_check['is_banned']:
+                    logger.warning(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
+                    
+                    # 记录图片违规行为
+                    self.content_filter.record_image_violation(
+                        user_id, None, image_file,
+                        image_check['reason'], image_check['severity']
                     )
                     
-                    if image_check['is_banned']:
-                        logger.warning(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
-                        
-                        # 记录图片违规行为
-                        self.content_filter.record_image_violation(
-                            user_id, None, image_file,
-                            image_check['reason'], image_check['severity']
-                        )
-                        
-                        # 发送警告消息
-                        if image_check['severity'] == 'block':
-                            await self.send_reply(user_id, 
-                                "检测到违禁图片！请遵守使用规范喵~", None)
-                        elif image_check['severity'] == 'mute':
-                            await self.send_reply(user_id, 
-                                "图片内容不当，请注意喵~", None)
-                        else:
-                            await self.send_reply(user_id, 
-                                "图片内容需要审核喵~", None)
-                        
-                        return  # 检测到违禁图后直接返回，不继续处理
+                    # 发送警告消息
+                    if image_check['severity'] == 'block':
+                        await self.send_reply(user_id, 
+                            "检测到违禁图片！请遵守使用规范喵~", None)
+                    elif image_check['severity'] == 'mute':
+                        await self.send_reply(user_id, 
+                            "图片内容不当，请注意喵~", None)
+                    else:
+                        await self.send_reply(user_id, 
+                            "图片内容需要审核喵~", None)
+                    
+                    return  # 检测到违禁图后直接返回，不继续处理
         
-        # 处理会话管理命令
-        if content.startswith('/'):
-            await self.handle_session_command(user_id, content, nickname, None, data)
+        # 处理会话管理命令（使用当前消息内容，不包含被回复的消息内容）
+        if current_content.startswith('/'):
+            await self.handle_session_command(user_id, current_content, nickname, None, data)
             return
         
-        # 添加用户消息到会话
+        # 添加用户消息到会话（使用完整内容，包含被回复的消息）
         session_id = self.session_manager.add_user_message(
             user_id=user_id,
             content=content,
@@ -556,7 +563,10 @@ class WebSocketAPI:
                         logger.warning(f"获取群成员信息失败: {e}")
                         content += f"@{at_qq} "
         
-        # 如果存在被回复的消息，将其内容附加到当前消息前
+        # 保存当前消息内容（不包含被回复的消息内容），用于过滤检测
+        current_content = content
+        
+        # 如果存在被回复的消息，将其内容附加到当前消息前（用于日志和记录）
         if replied_message_content:
             content = f"[回复消息: {replied_message_content}] {content}".strip()
         
@@ -574,12 +584,12 @@ class WebSocketAPI:
         
         # 自我禁言：除了解禁命令外全部忽略
         if getattr(self, 'self_muted', False):
-            text = (content or '').strip()
+            text = (current_content or '').strip()
             allow_cmds = ['/botmute']
             if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
                 return
 
-        # 缓存消息内容到数据库
+        # 缓存消息内容到数据库（记录完整内容，包含被回复的消息）
         message_id = data.get('message_id')
         if message_id:
             self.db.cache_message(
@@ -594,12 +604,16 @@ class WebSocketAPI:
         
         if is_admin_group:
             # 内容过滤检查（仅管理员群聊，跳过命令）
-            if not tl.is_management_command(content):
-                filter_result = self.content_filter.filter_content(sender.get('user_id'), content, group_id)
+            # 只检测当前消息的内容，不包括被回复的消息内容
+            # current_content 只包含当前消息内容，不包含被回复的消息内容
+            if not tl.is_management_command(current_content):
+                filter_result = self.content_filter.filter_content(
+                    sender.get('user_id'), current_content, group_id
+                )
                 if not filter_result['allowed']:
                     await self.delete_message(data.get('message_id'))
                     logger.warning(f"内容被过滤: {filter_result['reason']}")
-                    # 记录违规行为
+                    # 记录违规行为（记录完整内容，包含被回复的消息）
                     self.content_filter.record_violation(
                         sender.get('user_id'), group_id, content, 'banned_word', 
                         ','.join(filter_result['matched_words']), filter_result['severity']
@@ -616,41 +630,41 @@ class WebSocketAPI:
                         await self.send_reply(sender.get('user_id'), "消息包含敏感内容，已被过滤,请注意喵~", group_id)
                     return
             
-            # 图片违禁检测（仅管理员群聊）
-            if image_urls:
-                # 从消息数据中提取图片文件名
-                image_files = self.extract_image_files_from_message(data)
-                for image_file in image_files:
-                    if image_file:
-                        # 检查是否为违禁图
-                        image_check = self.content_filter.check_banned_image(
-                            image_file, sender.get('user_id'), group_id
+            # 图片违禁检测（仅管理员群聊，只检测当前消息的图片，不包括被回复消息中的图片）
+            # extract_image_files_from_message 只从消息段中提取图片
+            # 回复消息中的图片不会出现在消息段中，所以这里只会提取当前消息的图片
+            image_files = self.extract_image_files_from_message(data)
+            for image_file in image_files:
+                if image_file:
+                    # 检查是否为违禁图
+                    image_check = self.content_filter.check_banned_image(
+                        image_file, sender.get('user_id'), group_id
+                    )
+                    
+                    if image_check['is_banned']:
+                        logger.warning(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
+                        
+                        # 记录图片违规行为
+                        self.content_filter.record_image_violation(
+                            sender.get('user_id'), group_id, image_file,
+                            image_check['reason'], image_check['severity']
                         )
                         
-                        if image_check['is_banned']:
-                            logger.warning(f"检测到违禁图片: {image_file}, 原因: {image_check['reason']}")
-                            
-                            # 记录图片违规行为
-                            self.content_filter.record_image_violation(
-                                sender.get('user_id'), group_id, image_file,
-                                image_check['reason'], image_check['severity']
-                            )
-                            
-                            # 撤回消息
-                            await self.delete_message(data.get('message_id'))
-                            
-                            # 根据严重程度发送相应回复
-                            if image_check['severity'] == 'block':
-                                await self.send_reply(sender.get('user_id'), 
-                                    "检测到违禁图片，消息已撤回！请遵守群规喵~", group_id)
-                            elif image_check['severity'] == 'mute':
-                                await self.send_reply(sender.get('user_id'), 
-                                    "图片内容不当，消息已撤回，请注意喵~", group_id)
-                            else:
-                                await self.send_reply(sender.get('user_id'), 
-                                    "图片内容需要审核，消息已撤回喵~", group_id)
-                            
-                            return  # 撤回后直接返回，不继续处理
+                        # 撤回消息
+                        await self.delete_message(data.get('message_id'))
+                        
+                        # 根据严重程度发送相应回复
+                        if image_check['severity'] == 'block':
+                            await self.send_reply(sender.get('user_id'), 
+                                "检测到违禁图片，消息已撤回！请遵守群规喵~", group_id)
+                        elif image_check['severity'] == 'mute':
+                            await self.send_reply(sender.get('user_id'), 
+                                "图片内容不当，消息已撤回，请注意喵~", group_id)
+                        else:
+                            await self.send_reply(sender.get('user_id'), 
+                                "图片内容需要审核，消息已撤回喵~", group_id)
+                        
+                        return  # 撤回后直接返回，不继续处理
         
         
         # 获取当前群的机器人群名片
@@ -1323,7 +1337,17 @@ class WebSocketAPI:
             await self.send_reply(user_id, "命令处理出错，请稍后再试喵~", group_id)
     
     def extract_image_files_from_message(self, data: dict) -> List[str]:
-        """从消息数据中提取图片文件名"""
+        """
+        从消息数据中提取图片文件名
+        注意：此方法只从消息段中提取图片，回复消息中的图片不会出现在消息段中
+        因此，此方法只会提取当前消息的图片，不会包括被回复消息中的图片
+        
+        Args:
+            data: 消息数据
+        
+        Returns:
+            图片文件名列表（只包括当前消息的图片）
+        """
         image_files = []
         try:
             message_segments = data.get('message', [])
@@ -2177,34 +2201,47 @@ class WebSocketAPI:
         is_admin = user_level in ['master', 'admin']
         
         if len(parts) == 1:
-            # 显示主帮助菜单（根据权限显示不同内容）
+            # 显示主帮助菜单（简约版，带简要注释）
             help_text = """🤖 QQ机器人帮助
 
-使用 /help <分类> 或 /help all 查看命令：
-
-📋 基础命令：
-/help session - 会话管理
-/help draw - 绘图
-/help gift - 礼包"""
+📋 常用命令：
+/clear - 清除当前会话
+/sessions - 查看会话列表
+/stats - 查看会话统计
+/new - 创建新会话
+/draw <提示词> - 生成图片
+/gift - 礼包管理
+/summary [群号] [条数] - 群聊消息总结"""
             
             if is_admin:
                 help_text += """
 
 ⚡ 管理员：
-/help filter - 内容过滤
-/help banned - 违禁图片
-/help mute - 禁言
-/help data - 数据查询"""
+/blacklist - 黑名单管理
+/word - 违禁词管理
+/banned - 违禁图片管理
+/mute - 禁言管理
+/violations - 违规记录查询
+/filter stats - 过滤统计"""
             
             if is_master:
                 help_text += """
 
 👑 主人：
-/help persona - AI人格
-/help trigger - 触发词
-/help group - 群聊管理
-/help admin - 管理员群
-/help manager - 管理员用户"""
+/persona - AI人格管理
+/trigger - 触发词管理
+/replymode - 切换回复模式（文本/语音）
+/voices - 查看AI音色列表
+/botmute - 机器人自我禁言
+/group - 群聊管理
+/admin - 管理员群管理
+/manager - 管理员用户管理
+/friend - 好友请求审批"""
+            
+            help_text += """
+
+💡 使用 /help all 查看所有命令
+💡 使用 /help <分类> 查看详细帮助"""
             
             await self.send_reply(user_id, help_text, group_id)
             
@@ -2215,7 +2252,7 @@ class WebSocketAPI:
             is_admin = user_level in ['master', 'admin']
             
             # 检查权限，普通用户只能查看部分帮助
-            if category in ['persona', 'trigger', 'group', 'admin', 'manager']:
+            if category in ['persona', 'trigger', 'group', 'admin', 'manager', 'voice', 'friend']:
                 if not is_master:
                     await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
@@ -2348,6 +2385,16 @@ class WebSocketAPI:
 /manager list - 列表
 /manager check <用户ID或@用户> - 检查权限"""
             
+            elif category == 'friend':
+                if not is_master:
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                help_text = """👤 好友请求管理（仅主人）：
+
+/friend approve <flag> - 同意好友请求
+/friend reject <flag> [拒绝理由] - 拒绝好友请求
+/friend list - 查看待审批的好友请求列表"""
+            
             elif category == 'permission':
                 help_text = """🔐 权限系统：
 
@@ -2366,36 +2413,83 @@ class WebSocketAPI:
 
 机器人自我禁言（仅主人）：
 /botmute on/off"""
+            
+            elif category == 'voice':
+                if not is_master:
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                help_text = """🎙️ 语音模式（仅主人）：
+
+/replymode text|voice - 切换回复模式
+/voices - 获取可用AI音色列表
+/persona character <音色名> - 切换AI语音音色
+/persona character - 显示当前AI语音音色"""
                 
             elif category == 'all':
                 if is_master:
-                    help_text = """📋 所有命令：
+                    help_text = """📋 所有命令（主人）：
 
-会话: /clear /sessions /stats /new
-过滤: /blacklist /word /violations /recalls /filter stats
-AI: /persona /trigger
-群聊: /group /admin /manager
-管理: /banned /mute /unmute
-数据: /summary
-功能: /draw /donate /gift
+📋 会话管理：
+/clear /sessions /stats /new
+
+⚡ 内容过滤（管理员）：
+/blacklist /word /violations /recalls /filter stats
+
+🤖 AI相关（主人）：
+/persona /trigger /replymode /voices /botmute
+
+👥 群聊管理（主人）：
+/group /admin /manager
+
+🔇 禁言管理：
+/mute /unmute /botmute
+
+🚫 违禁管理（管理员）：
+/banned
+
+📊 数据查询：
+/summary /gsearch /recall /violations
+
+💝 功能命令：
+/draw /donate /gift
+
+👤 用户管理（主人）：
+/manager /friend
 
 使用 /help <分类> 查看详情"""
                 elif is_admin:
                     help_text = """📋 管理员命令：
 
-会话: /clear /sessions /stats /new
-过滤: /blacklist /word /violations /recalls /filter stats
-管理: /banned /mute /unmute
-数据: /summary
-功能: /draw /donate /gift
+📋 会话管理：
+/clear /sessions /stats /new
+
+⚡ 内容过滤：
+/blacklist /word /violations /recalls /filter stats
+
+🔇 禁言管理：
+/mute /unmute
+
+🚫 违禁管理：
+/banned
+
+📊 数据查询：
+/summary /gsearch /recall /violations
+
+💝 功能命令：
+/draw /donate /gift
 
 使用 /help <分类> 查看详情"""
                 else:
                     help_text = """📋 用户命令：
 
-会话: /clear /sessions /stats /new
-数据: /summary
-功能: /draw /donate /gift
+📋 会话管理：
+/clear /sessions /stats /new
+
+📊 数据查询：
+/summary /gsearch
+
+💝 功能命令：
+/draw /donate /gift
 
 使用 /help <分类> 查看详情"""
                 

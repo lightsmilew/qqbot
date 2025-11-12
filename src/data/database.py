@@ -266,15 +266,8 @@ class DatabaseManager:
     def initialize_banned_words(self):
         """初始化违禁词数据库，添加默认的违禁词"""
         
-        # 默认的违禁词
-        default_banned_words = [
-            {
-                'word': '党',
-                'word_type': 'contains',
-                'severity': 'block',
-                'added_by': 'system'
-            }
-        ]
+        # 默认的违禁词（设置为空）
+        default_banned_words = []
         
         # 添加违禁词到数据库
         for word_info in default_banned_words:

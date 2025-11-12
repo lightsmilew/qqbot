@@ -49,6 +49,11 @@ class ContentFilter:
         """
         综合内容过滤
         
+        Args:
+            user_id: 用户ID
+            content: 消息内容（仅包含当前消息内容，不包含被回复的消息内容）
+            group_id: 群聊ID（可选）
+        
         Returns:
             {
                 'allowed': bool,           # 是否允许通过
@@ -92,34 +97,36 @@ class ContentFilter:
                 })
             return result
         
-        # 检查违禁词
-        banned_matches = self.check_banned_words(content)
-        if banned_matches:
-            result['matched_words'] = [match['word'] for match in banned_matches]
-            
-            # 获取最高严重程度
-            severities = [match['severity'] for match in banned_matches]
-            if 'block' in severities:
-                result.update({
-                    'allowed': False,
-                    'reason': f'包含违禁词: {", ".join(result["matched_words"])}',
-                    'severity': 'block',
-                    'action': 'ignore'
-                })
-            elif 'mute' in severities:
-                result.update({
-                    'allowed': False,
-                    'reason': f'包含敏感词: {", ".join(result["matched_words"])}',
-                    'severity': 'mute',
-                    'action': 'warn'
-                })
-            else:  # warning
-                result.update({
-                    'allowed': True,
-                    'reason': f'包含警告词: {", ".join(result["matched_words"])}',
-                    'severity': 'warning',
-                    'action': 'monitor'
-                })
+        # 检查违禁词（只检测当前消息的内容，不包括被回复的内容）
+        # content 参数已经只包含当前消息内容，不包含被回复的消息内容
+        if content:
+            banned_matches = self.check_banned_words(content)
+            if banned_matches:
+                result['matched_words'] = [match['word'] for match in banned_matches]
+                
+                # 获取最高严重程度
+                severities = [match['severity'] for match in banned_matches]
+                if 'block' in severities:
+                    result.update({
+                        'allowed': False,
+                        'reason': f'包含违禁词: {", ".join(result["matched_words"])}',
+                        'severity': 'block',
+                        'action': 'ignore'
+                    })
+                elif 'mute' in severities:
+                    result.update({
+                        'allowed': False,
+                        'reason': f'包含敏感词: {", ".join(result["matched_words"])}',
+                        'severity': 'mute',
+                        'action': 'warn'
+                    })
+                else:  # warning
+                    result.update({
+                        'allowed': True,
+                        'reason': f'包含警告词: {", ".join(result["matched_words"])}',
+                        'severity': 'warning',
+                        'action': 'monitor'
+                    })
         
         return result
     
