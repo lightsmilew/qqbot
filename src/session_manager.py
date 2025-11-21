@@ -2,7 +2,7 @@ import sys
 import os
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from typing import List, Dict
+from typing import List, Dict, Tuple
 from data.database import DatabaseManager
 from datetime import datetime, timezone, timedelta
 from logger_config import get_logger
@@ -24,9 +24,6 @@ class SessionManager:
     def get_or_create_session(self, user_id: str, group_id: str = None, 
                              session_type: str = 'private') -> str:
         """获取或创建会话"""
-        # 更新用户信息
-        self.db.upsert_user(user_id, group_id=group_id)
-        
         # 查找活跃会话
         session_id = self.db.get_active_session(user_id, group_id)
         
@@ -37,8 +34,12 @@ class SessionManager:
         return session_id
     
     def add_user_message(self, user_id: str, content: str, group_id: str = None,
-                        image_urls: List[str] = None, session_type: str = 'private'):
+                        image_urls: List[str] = None, session_type: str = 'private',
+                        nickname: str = None, card: str = None):
         """添加用户消息"""
+        # 更新用户信息
+        self.db.upsert_user(user_id, nickname=nickname, card=card, group_id=group_id)
+        
         session_id = self.get_or_create_session(user_id, group_id, session_type)
         
         self.db.add_message(
@@ -79,7 +80,6 @@ class SessionManager:
     def get_group_conversation_context(self, group_id: str) -> List[Dict]:
         """获取群聊统一会话的对话上下文，包含多用户消息"""
         messages = self.db.get_group_conversation_messages(group_id, self.max_context_length)
-
         # 转换为AI模型需要的格式，包含用户身份信息
         context = []
         for msg in messages:
@@ -115,7 +115,6 @@ class SessionManager:
                     'role': msg['role'],
                     'content': msg['content']
                 })
-        
         return context
     
     def add_group_message(self, user_id: str, content: str, group_id: str, 
@@ -210,3 +209,16 @@ class SessionManager:
             'messages': messages,
             'export_time': datetime.now(CST).isoformat()
         }
+    
+    def clear_all_sessions(self) -> Tuple[int, int]:
+        """
+        清空所有会话和消息记录（仅主人可用）
+        
+        Returns:
+            tuple: (删除的消息数量, 删除的会话数量)
+        """
+        try:
+            return self.db.clear_all_sessions_and_messages()
+        except Exception as e:
+            logger.error(f"清空所有会话记录失败: {e}", exc_info=True)
+            raise

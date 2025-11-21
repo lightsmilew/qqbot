@@ -1,7 +1,7 @@
 import sqlite3
 import json
 from datetime import datetime
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 from logger_config import get_logger
 
 # 获取日志记录器
@@ -1280,6 +1280,37 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"清除群聊统一会话失败: {e}", exc_info=True)
             return False
+    
+    def clear_all_sessions_and_messages(self) -> Tuple[int, int]:
+        """
+        清空所有会话和消息记录（仅主人可用）
+        
+        Returns:
+            tuple: (删除的消息数量, 删除的会话数量)
+        """
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                
+                # 先统计要删除的数量
+                cursor.execute('SELECT COUNT(*) FROM messages')
+                message_count = cursor.fetchone()[0]
+                
+                cursor.execute('SELECT COUNT(*) FROM sessions')
+                session_count = cursor.fetchone()[0]
+                
+                # 删除所有消息
+                cursor.execute('DELETE FROM messages')
+                
+                # 删除所有会话
+                cursor.execute('DELETE FROM sessions')
+                
+                conn.commit()
+                logger.info(f"✅ 已清空所有会话记录：删除 {message_count} 条消息，{session_count} 个会话")
+                return (message_count, session_count)
+        except Exception as e:
+            logger.error(f"清空所有会话记录失败: {e}", exc_info=True)
+            raise
     
     def get_session_stats(self, user_id: str) -> Dict:
         """获取用户会话统计信息"""

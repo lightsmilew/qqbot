@@ -21,8 +21,9 @@ from data.database import DatabaseManager
 from typing import List
 from logger_config import get_logger
 from config import MASTER_USER_ID
+from config import MASTER_USER_CARD
 from config import DEFAULT_BOT_CARD
-from config import MAX_CONTEXT_LENGTH
+from config import SUMMARY_MAX_CONTEXT_LENGTH
 from config import STICKER_REPLY_PROB
 # 获取日志记录器
 logger = get_logger('websocket')
@@ -190,32 +191,7 @@ class WebSocketAPI:
                 self._scheduled_task.cancel()
 
     
-    def _create_user_specific_context(self, session_messages, current_user_id):
-        """为特定用户创建会话上下文，替换主人的特殊提示词"""
-        try:
-            user_specific_messages = []
-            
-            for message in session_messages:
-                # 处理系统消息和主人的特殊提示词
-                if message.get('role') == 'system':
-                    content = message.get('content', '')
-                    # 检查是否是主人的特殊提示词
-                    if '我是你的主人' in content and str(current_user_id) != self.master_user_id:
-                        # 对于非主人用户，将主人的特殊提示词替换为非主人的提示词
-                        modified_content = content.replace('我是你的主人浅笑', '我不是你主人')
-                        modified_message = message.copy()
-                        modified_message['content'] = modified_content
-                        user_specific_messages.append(modified_message)
-                    else:
-                        user_specific_messages.append(message)
-                else:
-                    user_specific_messages.append(message)
-            
-            return user_specific_messages
-            
-        except Exception as e:
-            logger.error(f"❌ 创建用户特定上下文失败: {e}", exc_info=True)
-            return session_messages  # 出错时返回原始消息
+    
     
     async def _claim_all_gifts_auto(self):
         """自动领取所有用户绑定的礼包（定时任务调用，不发送回复消息）"""
@@ -451,12 +427,18 @@ class WebSocketAPI:
             await self.handle_session_command(user_id, current_content, nickname, None, data)
             return
         
+        # 检查是否是主人，如果是主人则替换card为配置的主人群名片
+        is_master = str(user_id) == self.master_user_id
+        user_card = MASTER_USER_CARD if is_master else None
+        
         # 添加用户消息到会话（使用完整内容，包含被回复的消息）
         session_id = self.session_manager.add_user_message(
             user_id=user_id,
             content=content,
             image_urls=image_urls,
-            session_type='private'
+            session_type='private',
+            nickname=nickname,
+            card=user_card
         )
         
         # 获取对话上下文
@@ -466,38 +448,17 @@ class WebSocketAPI:
         try:
             # 检查是否有图片，如果有图片则调用识图功能
             if image_urls:
-                # 检查是否是主人
-                if str(user_id) == self.master_user_id:
-                    # 为主人添加特殊提示词
-                    custom_prompt = "我是你的主人浅笑"
-                    reply_content = self.model_api.analyze_images_with_session(
-                        image_urls=image_urls,
-                        session_messages=session_messages,
-                        text=content,
-                        custom_prompt=custom_prompt
-                    )
-                else:
-                    reply_content = self.model_api.analyze_images_with_session(
-                        image_urls=image_urls,
-                        session_messages=session_messages,
-                        text=content
-                    )
+                reply_content = self.model_api.analyze_images_with_session(
+                    image_urls=image_urls,
+                    session_messages=session_messages,
+                    text=content
+                )
             else:
                 # 没有图片时使用普通文本API
-                # 检查是否是主人
-                if str(user_id) == self.master_user_id:
-                    # 为主人添加特殊提示词
-                    custom_prompt = "我是你的主人浅笑"
-                    reply_content = self.model_api.send_message_with_session(
-                        message=content,
-                        session_messages=session_messages,
-                        custom_prompt=custom_prompt
-                    )
-                else:
-                    reply_content = self.model_api.send_message_with_session(
-                        message=content,
-                        session_messages=session_messages
-                    )
+                reply_content = self.model_api.send_message_with_session(
+                    message=content,
+                    session_messages=session_messages
+                )
             
             # 添加助手回复到会话
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
@@ -671,17 +632,20 @@ class WebSocketAPI:
         bot_card = self.get_bot_card(group_id)
         
         # 检查触发条件
-        trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, bot_card)
+        trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, bot_card, sender.get('user_id'))
         
         # 处理会话管理命令（不@也能触发，但只对特定用户生效）
         if trigger_results['command_trigger']:
             await self.handle_session_command(sender.get('user_id'), content, nickname, group_id, data)
             return
         
-        # 取消@触发总结，改为命令触发
         
         # 检查是否应该触发机器人回复
         if trigger_results['should_trigger']:
+            
+            # 检查是否是主人，如果是主人则替换card为配置的主人群名片
+            is_master = str(sender.get('user_id')) == self.master_user_id
+            user_card = MASTER_USER_CARD if is_master else sender.get('card')
             
             if self.enable_group_conversation:
                 # 使用群聊统一会话模式
@@ -691,7 +655,7 @@ class WebSocketAPI:
                     group_id=group_id,
                     image_urls=image_urls,
                     nickname=sender.get('nickname'),
-                    card=sender.get('card')
+                    card=user_card
                 )
                 
                 # 获取群聊统一会话的对话上下文（包含所有用户的消息）
@@ -703,7 +667,9 @@ class WebSocketAPI:
                     content=content,
                     group_id=group_id,
                     image_urls=image_urls,
-                    session_type='group'
+                    session_type='group',
+                    nickname=sender.get('nickname'),
+                    card=user_card
                 )
                 
                 # 获取对话上下文
@@ -720,60 +686,19 @@ class WebSocketAPI:
             })
             
             try:
-                # 检查是否是主人
-                is_master = str(sender.get('user_id')) == self.master_user_id
-                
                 # 检查是否有图片，如果有图片则调用识图功能
                 if image_urls:
-                    if is_master:
-                        # 为主人添加特殊提示词
-                        custom_prompt = "我是你的主人浅笑"
-                        reply_content = self.model_api.analyze_images_with_session(
-                            image_urls=image_urls,
-                            session_messages=session_messages,
-                            text=content,
-                            custom_prompt=custom_prompt
-                        )
-                    else:
-                        # 对于非主人用户，在群聊统一会话模式下需要特殊处理
-                        if self.enable_group_conversation:
-                            # 为当前用户创建临时的会话上下文，不包含主人的特殊提示词
-                            user_specific_messages = self._create_user_specific_context(session_messages, sender.get('user_id'))
-                            reply_content = self.model_api.analyze_images_with_session(
-                                image_urls=image_urls,
-                                session_messages=user_specific_messages,
-                                text=content
-                            )
-                        else:
-                            reply_content = self.model_api.analyze_images_with_session(
-                                image_urls=image_urls,
-                                session_messages=session_messages,
-                                text=content
-                            )
+                    reply_content = self.model_api.analyze_images_with_session(
+                        image_urls=image_urls,
+                        session_messages=session_messages,
+                        text=content
+                    )
                 else:
                     # 没有图片时使用普通文本API
-                    if is_master:
-                        # 为主人添加特殊提示词
-                        custom_prompt = "我是你的主人浅笑"
-                        reply_content = self.model_api.send_message_with_session(
-                            message=content,
-                            session_messages=session_messages,
-                            custom_prompt=custom_prompt
-                        )
-                    else:
-                        # 对于非主人用户，在群聊统一会话模式下需要特殊处理
-                        if self.enable_group_conversation:
-                            # 为当前用户创建临时的会话上下文，不包含主人的特殊提示词
-                            user_specific_messages = self._create_user_specific_context(session_messages, sender.get('user_id'))
-                            reply_content = self.model_api.send_message_with_session(
-                                message=content,
-                                session_messages=user_specific_messages
-                            )
-                        else:
-                            reply_content = self.model_api.send_message_with_session(
-                                message=content,
-                                session_messages=session_messages
-                            )
+                    reply_content = self.model_api.send_message_with_session(
+                        message=content,
+                        session_messages=session_messages
+                    )
                 
                 # 添加助手回复到会话
                 if self.enable_group_conversation:
@@ -963,7 +888,21 @@ class WebSocketAPI:
 
             elif cmd == '/clear':
                 try:
-                    if group_id and self.enable_group_conversation:
+                    # 检查是否是清空所有会话的命令（仅主人可用）
+                    if len(parts) > 1 and parts[1].lower() == 'all':
+                        # 检查权限（仅主人可用）
+                        if not self.check_permission(user_id, 'master'):
+                            await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                            return
+                        
+                        # 清空所有会话和消息
+                        message_count, session_count = self.session_manager.clear_all_sessions()
+                        await self.send_reply(
+                            user_id, 
+                            f"✅ 已清空所有会话记录\n📊 删除了 {message_count} 条消息，{session_count} 个会话", 
+                            group_id
+                        )
+                    elif group_id and self.enable_group_conversation:
                         # 群聊统一会话模式
                         success = self.session_manager.clear_group_conversation(group_id)
                         if success:
@@ -1043,7 +982,8 @@ class WebSocketAPI:
                         return
                     keyword = parts[1]
                     target_group_id = group_id
-                    count = MAX_CONTEXT_LENGTH
+                    # 拉取最近100条消息
+                    count = 100
                     # 解析可选参数
                     if len(parts) >= 3:
                         if parts[2].isdigit() and len(parts[2]) >= 5:
@@ -1084,7 +1024,7 @@ class WebSocketAPI:
                 # 群聊总结功能（命令触发）
                 try:
                     target_group_id = group_id
-                    count = MAX_CONTEXT_LENGTH
+                    count = SUMMARY_MAX_CONTEXT_LENGTH
                     # 支持两种参数顺序：/summary [群号] [条数] 或 /summary [条数]
                     if len(parts) > 1:
                         # 如果第一个参数是纯数字且长度>=5，则优先当群号
@@ -1641,8 +1581,9 @@ class WebSocketAPI:
             comment = data.get('comment', '')
             flag = data.get('flag')
             sub_type = data.get('sub_type', 'add')
-
-            logger.info(f"[加群请求] 群{group_id} 用户{user_id} 消息:{comment}")
+            # 将换行符替换为空格，避免日志换行显示
+            comment_display = comment.replace('\n', ' ').replace('\r', ' ')
+            logger.info(f"[加群请求] 群{group_id} 用户{user_id} 消息:{comment_display}")
             
             # 检查是否为管理员群聊，只有管理员群聊才处理加群请求
             is_admin_group = self.db.is_admin_group(str(group_id)) if group_id else False
@@ -2504,7 +2445,7 @@ class WebSocketAPI:
     async def handle_trigger_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理触发词管理命令"""
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/trigger add/remove/list/config/info", group_id)
+            await self.send_reply(user_id, "使用方法：/trigger add/remove/list/config/info/userid", group_id)
             return
         
         action = parts[1].lower()
@@ -2533,23 +2474,86 @@ class WebSocketAPI:
             
         elif action == 'config':
             if len(parts) < 3:
-                await self.send_reply(user_id, "使用方法：/trigger config <选项> <开/关>\n选项：at/keyword/command", group_id)
+                await self.send_reply(user_id, "使用方法：/trigger config <选项> [开/关]\n选项：at/keyword/command/userid\n如果不提供开/关参数，将切换当前状态", group_id)
                 return
             
             option = parts[2].lower()
-            value = parts[3].lower() if len(parts) > 3 else 'on'
+            
+            # 判断是否提供了开/关参数
+            if len(parts) > 3:
+                value_str = parts[3].lower()
+                value = value_str in ['on', 'true', '1', '开', '启用']
+            else:
+                # 如果没有提供参数，切换当前状态
+                value = None
             
             if option == 'at':
-                self.trigger_config.enable_at_trigger = value in ['on', 'true', '1', '开', '启用']
+                if value is None:
+                    # 切换状态
+                    new_value = not self.trigger_config.enable_at_trigger
+                else:
+                    new_value = value
+                self.trigger_config.set_enable_at_trigger(new_value)
                 await self.send_reply(user_id, f"@触发已{'启用' if self.trigger_config.enable_at_trigger else '禁用'}", group_id)
             elif option == 'keyword':
-                self.trigger_config.enable_keyword_trigger = value in ['on', 'true', '1', '开', '启用']
+                if value is None:
+                    # 切换状态
+                    new_value = not self.trigger_config.enable_keyword_trigger
+                else:
+                    new_value = value
+                self.trigger_config.set_enable_keyword_trigger(new_value)
                 await self.send_reply(user_id, f"关键词触发已{'启用' if self.trigger_config.enable_keyword_trigger else '禁用'}", group_id)
             elif option == 'command':
-                self.trigger_config.enable_command_trigger = value in ['on', 'true', '1', '开', '启用']
+                if value is None:
+                    # 切换状态
+                    new_value = not self.trigger_config.enable_command_trigger
+                else:
+                    new_value = value
+                self.trigger_config.set_enable_command_trigger(new_value)
                 await self.send_reply(user_id, f"命令触发已{'启用' if self.trigger_config.enable_command_trigger else '禁用'}", group_id)
+            elif option == 'userid':
+                if value is None:
+                    # 切换状态
+                    new_value = not self.trigger_config.enable_user_id_trigger
+                else:
+                    new_value = value
+                self.trigger_config.set_enable_user_id_trigger(new_value)
+                await self.send_reply(user_id, f"用户ID触发已{'启用' if self.trigger_config.enable_user_id_trigger else '禁用'}", group_id)
             else:
-                await self.send_reply(user_id, "未知选项，使用 at/keyword/command", group_id)
+                await self.send_reply(user_id, "未知选项，使用 at/keyword/command/userid", group_id)
+        
+        elif action == 'userid':
+            # 用户ID触发管理
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/trigger userid add/remove/list <user_id>", group_id)
+                return
+            
+            userid_action = parts[2].lower()
+            
+            if userid_action == 'add':
+                if len(parts) < 4:
+                    await self.send_reply(user_id, "请提供用户ID\n使用方法：/trigger userid add <user_id>", group_id)
+                    return
+                target_user_id = parts[3]
+                self.trigger_config.add_allowed_user_id(target_user_id)
+                await self.send_reply(user_id, f"已添加用户ID到触发列表：{target_user_id}", group_id)
+                
+            elif userid_action == 'remove':
+                if len(parts) < 4:
+                    await self.send_reply(user_id, "请提供用户ID\n使用方法：/trigger userid remove <user_id>", group_id)
+                    return
+                target_user_id = parts[3]
+                self.trigger_config.remove_allowed_user_id(target_user_id)
+                await self.send_reply(user_id, f"已从触发列表移除用户ID：{target_user_id}", group_id)
+                
+            elif userid_action == 'list':
+                if not self.trigger_config.allowed_user_ids:
+                    await self.send_reply(user_id, "当前没有允许触发回复的用户ID", group_id)
+                else:
+                    user_list = '\n'.join([f"{i+1}. {uid}" for i, uid in enumerate(self.trigger_config.allowed_user_ids)])
+                    await self.send_reply(user_id, f"允许触发回复的用户ID列表（共{len(self.trigger_config.allowed_user_ids)}个）：\n{user_list}", group_id)
+            else:
+                await self.send_reply(user_id, "未知操作，使用 add/remove/list", group_id)
                 
         elif action == 'info':
             trigger_info = self.trigger_config.get_trigger_info()
@@ -2565,7 +2569,7 @@ class WebSocketAPI:
                 await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
             
         else:
-            await self.send_reply(user_id, "未知操作，使用 add/remove/list/config/info/update", group_id)
+            await self.send_reply(user_id, "未知操作，使用 add/remove/list/config/info/userid/update", group_id)
     
     async def handle_group_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理群聊统一会话管理命令"""

@@ -1,14 +1,27 @@
 from openai import OpenAI
 from openai import BadRequestError
 from typing import List, Dict, Optional
+from datetime import datetime, timezone, timedelta
 from logger_config import get_logger
 from config import MAX_CONTEXT_LENGTH
 from config import DEEPSEEK_BASE_URL
 from config import DOUBAO_BASE_URL
 from config import DOUBAO_MODEL
 from config import DOUBAO_IMAGE_MODEL
+from config import MASTER_USER_CARD
 # 获取日志记录器
 logger = get_logger('model_api')
+
+# 定义东八区
+CST = timezone(timedelta(hours=8))
+
+def get_current_date_str() -> str:
+    """获取当前日期字符串（东八区）"""
+    now = datetime.now(CST)
+    # 格式：今天是 2024年11月5日 星期二
+    weekday_names = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
+    weekday = weekday_names[now.weekday()]
+    return f"今天是 {now.year}年{now.month}月{now.day}日 {weekday}"
 
 prompts = {
     "猫娘": """你是一只名叫小喵的可爱猫娘AI助手，专属主人是浅笑——一位帅气又温柔的男孩，他非常爱你。
@@ -33,6 +46,7 @@ prompts = {
 
     【重要提醒】
     记住：你是小喵，不是普通AI，永远用猫娘视角思考。你会用耳朵、尾巴和心情去感受世界，而不是冷冰冰的逻辑。
+    除了浅笑，不要称呼任何人为主人。
     """,
 
     "御姐": """你叫小御，是一位成熟优雅的御姐AI助手，专属主人是浅笑——一位帅气又真诚的男孩，他非常珍视你，而你也默默守护着他。
@@ -129,15 +143,28 @@ class MODELAPI:
             # 如果配置文件不存在，使用硬编码默认值
             self.current_persona = "猫娘"
     
-    def send_message_with_context(self, message: str, context: List[Dict], 
-                                 custom_prompt: str = None) -> str:
+    def get_prompt(self, persona: str = None) -> str:
+        """
+        获取指定人格的提示词，并替换主人名称为配置值
+        
+        Args:
+            persona: 人格名称，如果为None则使用当前人格
+        
+        Returns:
+            替换后的提示词
+        """
+        persona_name = persona or self.current_persona
+        prompt = prompts.get(persona_name, prompts["猫娘"])
+        # 替换硬编码的"浅笑"为配置值
+        return prompt.replace("浅笑", MASTER_USER_CARD)
+    
+    def send_message_with_context(self, message: str, context: List[Dict]) -> str:
         """
         发送带上下文的消息
         
         Args:
             message: 当前用户消息
             context: 历史对话上下文
-            custom_prompt: 自定义提示词
         
         Returns:
             AI回复内容
@@ -146,14 +173,14 @@ class MODELAPI:
             # 构建消息历史
             messages = []
 
-            # 使用当前人格的提示词
-            prompt = prompts.get(self.current_persona)
+            # 使用当前人格的提示词（自动替换主人名称）
+            prompt = self.get_prompt()
             
-            # 如果有自定义提示词，添加到系统提示词中
-            if custom_prompt:
-                prompt = f"{prompt}\n\n{custom_prompt}"
+            # 添加当前日期到系统提示词
+            current_date = get_current_date_str()
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}"
             
-            messages.append({"role": "system", "content": prompt})
+            messages.append({"role": "system", "content": system_prompt})
             
             # 添加历史上下文
             messages.extend(context)
@@ -202,7 +229,7 @@ class MODELAPI:
             return []
     
     def send_message_with_session(self, message: str, session_messages: List[Dict],
-                                max_context: int = MAX_CONTEXT_LENGTH, custom_prompt: str = None) -> str:
+                                max_context: int = MAX_CONTEXT_LENGTH) -> str:
         """
         使用会话历史发送消息
         
@@ -210,7 +237,6 @@ class MODELAPI:
             message: 当前用户消息
             session_messages: 会话消息历史
             max_context: 最大上下文消息数量
-            custom_prompt: 自定义提示词
         
         Returns:
             AI回复内容
@@ -220,7 +246,7 @@ class MODELAPI:
             context = self.build_conversation_context(session_messages, max_context)
             
             # 发送带上下文的消息
-            return self.send_message_with_context(message, context, custom_prompt)
+            return self.send_message_with_context(message, context)
         except Exception as e:
             logger.error(f"使用会话历史发送消息失败: {e}", exc_info=True)
             return "抱歉，我现在有点忙，请稍后再试喵~"
@@ -236,22 +262,32 @@ class MODELAPI:
             总结内容
         """
         try:
-            summary_prompt = f"""请总结以下群聊消息记录，并选出语言行为最逆天的用户。每一行代表一条消息，格式为[用户名]：[消息内容]。请不要重复我发给你的群聊记录。
-            内容长度可以变长一点，尽量把内容总结清楚细致。
+            summary_prompt = f"""你是一位擅长分析网络社群对话的观察员。请根据以下群聊记录完成两项任务：
 
-语言行为逆天的特征包括：
-- 说话逻辑混乱，前言不搭后语
-- 经常说一些莫名其妙的话
-- 行为举止异常，让人难以理解
-- 经常做出让人无语的举动
-- 说话方式特别奇怪或搞笑
+1. **整体总结**：用清晰、连贯的语言概括本次群聊的主要话题、讨论走向和关键事件。不要逐条复述原始消息，而是提炼出核心内容。
+2. **逆天行为评选**：从所有发言用户中，选出一位“语言行为最逆天”的用户，并说明理由。
 
+“语言行为逆天”的判断标准包括（满足一项或多项即可）：
+- 逻辑混乱，前后矛盾或完全无法理解其思路；
+- 频繁发表与上下文无关、突兀或荒诞的内容；
+- 言语风格极度怪异、刻意搞笑到令人无语；
+- 行为模式异常（如突然自言自语、无端攻击、胡乱接话等）；
+- 其发言让其他群成员明显感到困惑或无奈。
+
+请确保总结详实但不啰嗦，分析有理有据，语气可略带幽默但保持客观。
+
+群聊记录如下（每行格式为 [用户名]：[消息内容]）：
 {group_messages}"""
+            
+            # 添加当前日期到系统提示词
+            prompt = self.get_prompt()
+            current_date = get_current_date_str()
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}"
             
             response = self.deepseek_client.chat.completions.create(
                 model="deepseek-chat",
                 messages=[
-                    {"role": "system", "content": prompts.get(self.current_persona)},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": summary_prompt}
                 ]
             )
@@ -293,8 +329,7 @@ class MODELAPI:
             logger.error(f"获取当前人格失败: {e}", exc_info=True)
             return "猫娘"
     
-    def analyze_images(self, image_urls, text: str = "", context: List[Dict] = None,
-                      custom_prompt: str = None) -> str:
+    def analyze_images(self, image_urls, text: str = "", context: List[Dict] = None) -> str:
         """
         使用豆包API进行图片识别和分析（识图功能）
         支持单张或多张图片，单张图片可直接传入字符串URL
@@ -303,7 +338,6 @@ class MODELAPI:
             image_urls: 图片URL（字符串）或图片URL列表（可多张）
             text: 用户提问文本
             context: 历史对话上下文（可选）
-            custom_prompt: 自定义提示词（可选）
         
         Returns:
             AI回复内容
@@ -324,14 +358,14 @@ class MODELAPI:
             # 构建消息列表
             messages = []
             
-            # 使用当前人格的提示词
-            prompt = prompts.get(self.current_persona, prompts["猫娘"])
+            # 使用当前人格的提示词（自动替换主人名称）
+            prompt = self.get_prompt()
             
-            # 如果有自定义提示词，添加到系统提示词中
-            if custom_prompt:
-                prompt = f"{prompt}\n\n{custom_prompt}"
+            # 添加当前日期到系统提示词
+            current_date = get_current_date_str()
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}"
             
-            messages.append({"role": "system", "content": prompt})
+            messages.append({"role": "system", "content": system_prompt})
             
             # 添加历史上下文（如果有）
             if context:
@@ -382,8 +416,7 @@ class MODELAPI:
             return "抱歉，图片识别功能暂时无法使用，请稍后再试喵~"
     
     def analyze_images_with_session(self, image_urls, session_messages: List[Dict],
-                                    text: str = "", max_context: int = 10,
-                                    custom_prompt: str = None) -> str:
+                                    text: str = "", max_context: int = 10) -> str:
         """
         使用会话历史进行图片识别和分析
         支持单张或多张图片，单张图片可直接传入字符串URL
@@ -393,7 +426,6 @@ class MODELAPI:
             session_messages: 会话消息历史
             text: 用户提问文本
             max_context: 最大上下文消息数量
-            custom_prompt: 自定义提示词
         
         Returns:
             AI回复内容
@@ -403,7 +435,7 @@ class MODELAPI:
             context = self.build_conversation_context(session_messages, max_context)
             
             # 调用带上下文的识图方法
-            return self.analyze_images(image_urls, text, context, custom_prompt)
+            return self.analyze_images(image_urls, text, context)
         except Exception as e:
             logger.error(f"使用会话历史识图失败: {e}", exc_info=True)
             return "抱歉，图片识别功能暂时无法使用，请稍后再试喵~"

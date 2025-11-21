@@ -20,7 +20,7 @@ DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"  # 豆包识图模型名称
 DOUBAO_IMAGE_MODEL = "doubao-seedream-3-0-t2i-250415"
 # 主人账号配置
 MASTER_USER_ID = "1529182157"  # 主人账号ID，可以修改为其他账号
-
+MASTER_USER_CARD = "浅笑"  # 主人账号群名片
 # 机器人配置
 DEFAULT_BOT_CARD = "小喵"  # 默认群名片
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
@@ -36,21 +36,20 @@ STICKER_REPLY_PROB = 0.35
 DATABASE_PATH = "qqbot_sessions.db"
 
 # 会话配置
-MAX_CONTEXT_LENGTH = 30  # 最大上下文消息数量
-
+MAX_CONTEXT_LENGTH = 50  # 最大上下文消息数量
+# 总结配置
+SUMMARY_MAX_CONTEXT_LENGTH = 200 # 最大上下文消息数量
 # 触发词配置
-TRIGGER_WORDS = ["小喵","小御", "bot"]  # 关键词触发词
-ENABLE_AT_TRIGGER = True  # 启用@触发
-ENABLE_KEYWORD_TRIGGER = True  # 启用关键词触发
-ENABLE_COMMAND_TRIGGER = True  # 启用命令触发
+TRIGGER_WORDS = ["小喵", "小御", "bot"] # 关键词触发词
+ENABLE_AT_TRIGGER = True # 启用@触发
+ENABLE_KEYWORD_TRIGGER = True # 启用关键词触发
+ENABLE_COMMAND_TRIGGER = True # 启用命令触发
+ENABLE_USER_ID_TRIGGER = False # 启用用户ID触发
+ALLOWED_USER_IDS = ["1529182157"] # 允许触发回复的用户ID列表
 
 # 内容过滤配置
 ENABLE_CONTENT_FILTER = True  # 启用内容过滤
 ENABLE_IMAGE_FILTER = True  # 启用图片过滤
-
-# 权限配置
-ENABLE_ADMIN_GROUPS = True  # 启用管理员群聊功能
-ENABLE_MASTER_PERMISSIONS = True  # 启用主人权限
 
 # 默认管理员群聊配置
 DEFAULT_ADMIN_GROUPS = [
