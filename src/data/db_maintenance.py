@@ -2,12 +2,23 @@
 # -*- coding: utf-8 -*-
 """
 数据库维护脚本
-用于清理旧数据、备份数据库等操作
+用于清理旧数据、备份数据库、统计信息等操作
+
+支持两种使用方式：
+1. 交互式菜单（直接运行脚本）
+2. 命令行参数（便于定时任务/自动化运维），例如：
+   - python src/data/db_maintenance.py stats
+   - python src/data/db_maintenance.py backup --db-path qqbot_sessions.db
+   - python src/data/db_maintenance.py cleanup-sessions --days 30
+   - python src/data/db_maintenance.py cleanup-records --days 30
+   - python src/data/db_maintenance.py export-user 123456
+   - python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
 """
 
 import os
 import shutil
 import sys
+import argparse
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from datetime import datetime, timezone, timedelta
@@ -173,8 +184,93 @@ def cleanup_old_records(days: int = 30):
         conn.commit()
     print(f"已清理旧记录：message_cache={removed['message_cache']}, violations={removed['violations']}")
 
-def main():
-    """主函数"""
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建命令行参数解析器"""
+    parser = argparse.ArgumentParser(
+        description="QQ 机器人数据库维护工具（支持交互式与命令行两种模式）"
+    )
+    subparsers = parser.add_subparsers(dest="command", help="可用子命令")
+
+    # 1. 统计信息
+    subparsers.add_parser("stats", help="显示数据库统计信息")
+
+    # 2. 备份数据库
+    backup_parser = subparsers.add_parser("backup", help="备份数据库文件")
+    backup_parser.add_argument(
+        "--db-path",
+        default="qqbot_sessions.db",
+        help="数据库路径（默认：qqbot_sessions.db）",
+    )
+
+    # 3. 清理旧会话数据（会话/消息）
+    cleanup_sessions_parser = subparsers.add_parser(
+        "cleanup-sessions", help="清理旧会话数据（会话/消息）"
+    )
+    cleanup_sessions_parser.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="清理多少天之前的数据（默认：30）",
+    )
+
+    # 4. 清理旧记录（违规/消息缓存）
+    cleanup_records_parser = subparsers.add_parser(
+        "cleanup-records", help="清理旧记录（违规/消息缓存）"
+    )
+    cleanup_records_parser.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="清理多少天之前的数据（默认：30）",
+    )
+
+    # 5. 导出用户数据
+    export_parser = subparsers.add_parser("export-user", help="导出指定用户的会话数据")
+    export_parser.add_argument(
+        "user_id",
+        help="用户 ID",
+    )
+
+    # 6. VACUUM 压缩数据库
+    vacuum_parser = subparsers.add_parser("vacuum", help="压缩数据库（VACUUM）")
+    vacuum_parser.add_argument(
+        "--db-path",
+        default="qqbot_sessions.db",
+        help="数据库路径（默认：qqbot_sessions.db）",
+    )
+
+    return parser
+
+
+def run_cli_mode():
+    """命令行模式入口（用于自动化/定时任务）"""
+    parser = build_arg_parser()
+    args = parser.parse_args()
+
+    if not args.command:
+        # 未提供子命令，打印帮助
+        parser.print_help()
+        return
+
+    if args.command == "stats":
+        show_database_stats()
+    elif args.command == "backup":
+        backup_database(db_path=args.db_path)
+    elif args.command == "cleanup-sessions":
+        cleanup_old_data(days=args.days)
+    elif args.command == "cleanup-records":
+        cleanup_old_records(days=args.days)
+    elif args.command == "export-user":
+        export_user_data(args.user_id)
+    elif args.command == "vacuum":
+        vacuum_database(db_path=args.db_path)
+    else:
+        parser.print_help()
+
+
+def run_interactive_mode():
+    """交互式菜单模式"""
     print("🐱 QQ机器人数据库维护工具")
     print("1. 显示数据库统计")
     print("2. 备份数据库")
@@ -183,40 +279,50 @@ def main():
     print("5. 导出用户数据")
     print("6. 数据库压缩（VACUUM）")
     print("7. 退出")
-    
+
     while True:
         try:
             choice = input("\n请选择操作 (1-7): ").strip()
-            
-            if choice == '1':
+
+            if choice == "1":
                 show_database_stats()
-            elif choice == '2':
+            elif choice == "2":
                 backup_database()
-            elif choice == '3':
+            elif choice == "3":
                 days = input("请输入清理天数 (默认30天): ").strip()
                 days = int(days) if days.isdigit() else 30
                 cleanup_old_data(days)
-            elif choice == '4':
+            elif choice == "4":
                 days = input("请输入清理天数 (默认30天): ").strip()
                 days = int(days) if days.isdigit() else 30
                 cleanup_old_records(days)
-            elif choice == '5':
+            elif choice == "5":
                 user_id = input("请输入用户ID: ").strip()
                 if user_id:
                     export_user_data(user_id)
-            elif choice == '6':
+            elif choice == "6":
                 vacuum_database()
-            elif choice == '7':
+            elif choice == "7":
                 print("再见喵~")
                 break
             else:
                 print("无效选择，请重新输入")
-                
+
         except KeyboardInterrupt:
             print("\n\n再见喵~")
             break
         except Exception as e:
             print(f"操作失败: {e}")
+
+
+def main():
+    """主函数：优先使用命令行模式，未提供参数时回退到交互式菜单"""
+    if len(sys.argv) > 1:
+        # 有参数时走命令行模式
+        run_cli_mode()
+    else:
+        # 无参数时进入交互式菜单
+        run_interactive_mode()
 
 if __name__ == "__main__":
     main()

@@ -34,14 +34,21 @@ python src/main.py
 
 ### 2. 数据库维护
 ```bash
-python src/data/db_maintenance.py
+python src/data/db_maintenance.py          # 无参数：进入交互式菜单
+
+# 或使用命令行子命令（适合定时任务/自动化）：
+python src/data/db_maintenance.py stats                    # 查看统计信息
+python src/data/db_maintenance.py backup                   # 备份数据库
+python src/data/db_maintenance.py cleanup-sessions --days 30   # 清理旧会话/消息
+python src/data/db_maintenance.py cleanup-records --days 30    # 清理旧违规/缓存记录
+python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据库
 ```
 
 ## 💬 会话管理系统
 
 ### 功能特性
 - **自动会话创建**：首次对话自动创建会话
-- **上下文记忆**：AI能记住之前的对话内容（默认最多30条消息，可配）
+- **上下文记忆**：AI能记住之前的对话内容（默认最多50条消息，可配，见 `MAX_CONTEXT_LENGTH`）
 - **私聊/群聊分离**：不同场景的会话独立管理
 - **图片支持**：保存和传递图片URL
 - **群聊统一会话**：支持群聊中的多用户连续对话
@@ -485,22 +492,39 @@ CREATE TABLE message_cache (
 
 ### 数据库维护
 
-#### 备份数据库
+#### 通过 Python 代码调用
 ```python
-from src.data.db_maintenance import backup_database
-backup_database()
+from src.data.db_maintenance import (
+    backup_database,
+    cleanup_old_data,
+    cleanup_old_records,
+    show_database_stats,
+    vacuum_database,
+)
+
+backup_database()                 # 备份当前数据库
+cleanup_old_data(30)              # 清理 30 天前的会话/消息
+cleanup_old_records(30)           # 清理 30 天前的违规记录和消息缓存
+show_database_stats()             # 打印数据库统计信息
+vacuum_database("qqbot_sessions.db")  # VACUUM 压缩数据库
 ```
 
-#### 清理旧数据
-```python
-from src.data.db_maintenance import cleanup_old_data
-cleanup_old_data(30)  # 清理30天前的数据
-```
+#### 通过命令行子命令调用
+```bash
+# 显示数据库统计信息
+python src/data/db_maintenance.py stats
 
-#### 显示统计信息
-```python
-from src.data.db_maintenance import show_database_stats
-show_database_stats()
+# 备份数据库
+python src/data/db_maintenance.py backup --db-path qqbot_sessions.db
+
+# 清理旧会话数据（会话/消息）
+python src/data/db_maintenance.py cleanup-sessions --days 30
+
+# 清理旧记录（违规/消息缓存）
+python src/data/db_maintenance.py cleanup-records --days 30
+
+# 数据库 VACUUM 压缩
+python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
 ```
 
 ## 🎛️ 权限与触发
@@ -597,39 +621,60 @@ show_database_stats()
 
 ## ⚙️ 配置说明
 
-### 配置文件 (config.py)
+### 配置文件 (`config.py` / 打包包中的 `config.example.py`)
 ```python
-# WebSocket连接配置
-WEBSOCKET_URI = "ws://localhost:8080"
+# WebSocket / HTTP 配置
+WEBSOCKET_URI = "ws://<your-websocket-host>:3001"
+HTTP_URL = "http://<your-http-host>:3000"
 
-# DeepSeek API配置
-DEEPSEEK_API_KEY = "your_api_key_here"
+# DeepSeek API 配置
+DEEPSEEK_API_KEY = "your_deepseek_api_key"
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+
+# 豆包 API 配置（可选）
+DOUBAO_API_KEY = ""   # 豆包 API Key
+DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"
+DOUBAO_IMAGE_MODEL = "doubao-seedream-3-0-t2i-250415"
 
 # 主人账号配置
-MASTER_USER_ID = "1529182157"
+MASTER_USER_ID = "你的QQ号"
+MASTER_USER_CARD = "浅笑"   # 主人账号群名片
 
 # 机器人配置
-DEFAULT_BOT_CARD = "小喵助手"
-ENABLE_GROUP_CONVERSATION = True
+DEFAULT_BOT_CARD = "小喵"     # 默认群名片
+ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
-# AI人格配置
-AVAILABLE_PERSONAS = ["猫娘", "专业助手", "御姐", "柯南"]
+# AI 人格配置
+AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]
 DEFAULT_PERSONA = "猫娘"
 
-# 触发词配置
+# 回复表情包概率（0~1）
+STICKER_REPLY_PROB = 0.35
+
+# 数据库配置
+DATABASE_PATH = "qqbot_sessions.db"
+
+# 会话与总结配置
+MAX_CONTEXT_LENGTH = 50             # 上下文最大保存条目
+SUMMARY_MAX_CONTEXT_LENGTH = 200    # 总结时使用的最大上下文长度
+
+# 触发词与权限配置
+TRIGGER_WORDS = ["小喵", "小御", "bot"]
 ENABLE_AT_TRIGGER = True
 ENABLE_KEYWORD_TRIGGER = True
 ENABLE_COMMAND_TRIGGER = True
+ENABLE_USER_ID_TRIGGER = False
+ALLOWED_USER_IDS = []               # 启用按用户ID触发时的白名单
 
 # 内容过滤配置
 ENABLE_CONTENT_FILTER = True
 ENABLE_IMAGE_FILTER = True
 
 # 管理员群聊配置
-ENABLE_ADMIN_GROUPS = True
 DEFAULT_ADMIN_GROUPS = [
     {
-        'group_id': '701192278',
+        'group_id': '123456',
         'group_name': '默认管理员群聊'
     }
 ]
@@ -637,8 +682,11 @@ DEFAULT_ADMIN_GROUPS = [
 
 ### 会话配置
 ```python
-# session_manager.py
-self.max_context_length = 10  # 最大上下文消息数量
+# config.py 中
+MAX_CONTEXT_LENGTH = 50
+
+# session_manager.py 中使用
+self.max_context_length = MAX_CONTEXT_LENGTH  # 最大上下文消息数量
 ```
 
 ### 数据库配置

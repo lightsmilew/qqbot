@@ -1,42 +1,84 @@
-# QQBot
+## QQBot
 
-简要说明：详细功能与使用说明已迁移至 `docs/`，本文档仅介绍配置与启动。
+简要说明：详细功能与使用说明已迁移至 `docs/`，本文档主要介绍配置、启动与部署脚本用法。
 
-## 配置
+### 配置
 
-1) 复制配置模板
-- 将打包目录中的 `config_template.py` 复制为 `src/config.py`。
+1) 复制配置示例  
+- 将打包目录中的 `config.example.py` 复制为 `src/config.py`。
 
-2) 填写必要配置项（示例占位，按实际修改）
-- `WEBSOCKET_URI`: 机器人平台 WebSocket 地址，例如 `ws://<your-websocket-host>:<port>`
-- `HTTP_URL`: HTTP API 服务地址，例如 `http://<your-http-host>:<port>`
-- `MASTER_USER_ID`: 主人账号（字符串），用于权限控制
+2) 填写必要配置项（示例占位，按实际修改）  
+- `WEBSOCKET_URI`: 机器人平台 WebSocket 地址，例如 `ws://<your-websocket-host>:<port>`  
+- `HTTP_URL`: HTTP API 服务地址，例如 `http://<your-http-host>:<port>`  
+- `MASTER_USER_ID`: 主人账号（字符串），用于权限控制  
 - 可选 API：`DEEPSEEK_API_KEY`、`DOUBAO_API_KEY/DOUBAO_MODEL/DOUBAO_BASE_URL`
 
-3) 其他常用项
-- `DEFAULT_BOT_CARD`、`ENABLE_GROUP_CONVERSATION`
-- `AVAILABLE_PERSONAS`、`DEFAULT_PERSONA`
+3) 其他常用项  
+- `DEFAULT_BOT_CARD`、`ENABLE_GROUP_CONVERSATION`  
+- `AVAILABLE_PERSONAS`、`DEFAULT_PERSONA`  
 - `TRIGGER_WORDS`、`ENABLE_AT_TRIGGER/KEYWORD_TRIGGER/COMMAND_TRIGGER`
 
-## 启动
+### 启动
 
-方式一（Windows）：双击 `start.bat`
+- **方式一（Windows）**：双击 `start.bat`
 
-方式二（Linux/Mac）：
+- **方式二（Linux/Mac）**：
 ```bash
 ./start.sh
 ```
 
-方式三（命令行）：
+- **方式三（命令行）**：
 ```bash
 pip install -r requirements.txt
 python src/main.py
 ```
 
-## 文档
+### 部署脚本使用说明
+
+- **NapCat 部署脚本 `NapCatDeployment.sh`**（在 Linux 服务器上运行）  
+  - 功能：  
+    - 自动创建 `napcat` 目录并写入 `docker-compose.yml`  
+    - 配置 Docker 镜像加速器  
+    - 使用 `docker-compose` 启动 NapCat 容器（默认端口：3000/3001/6099）  
+  - 使用步骤示例：
+    ```bash
+    # 1. 赋予执行权限
+    chmod +x NapCatDeployment.sh
+
+    # 2. （可选）根据实际情况设置 NapCat 运行用户 UID/GID
+    export NAPCAT_UID=$(id -u)
+    export NAPCAT_GID=$(id -g)
+
+    # 3. 执行脚本（需 root 或有 sudo 权限）
+    ./NapCatDeployment.sh
+    ```
+  - 执行完成后，可在浏览器中访问对应服务器的 `3000/3001` 端口进行 NapCat 配置。
+
+- **QQBot 部署脚本 `QQBotDeployment.sh`**（在部署 QQBot 的 Linux 服务器上运行）  
+  - 功能：  
+    - 检查当前目录是否包含 `requirements.txt` 和 `src/main.py`  
+    - 使用 `apt` 自动安装 `python3` 与 `python3-venv`  
+    - 创建/复用虚拟环境（默认目录名：`myenv`）  
+    - 安装依赖并以 `nohup` 后台方式启动 `src/main.py`  
+  - 使用步骤示例：
+    ```bash
+    # 1. 将打包好的 QQBot 解压到服务器某个目录，例如 /opt/qqbot
+    cd /opt/qqbot
+
+    # 2. 赋予脚本执行权限
+    chmod +x QQBotDeployment.sh
+
+    # 3. 执行脚本（需要 sudo 权限以安装 Python）
+    ./QQBotDeployment.sh
+    ```
+  - 启动成功后：  
+    - 后台进程 PID 会在终端提示  
+    - 日志输出到当前目录下的 `nohup.out`，可用 `tail -f nohup.out` 查看运行日志。
+
+### 文档
 
 - 详见 `docs/QQBot_完整使用指南.md`。
 
-## 环境要求
+### 环境要求
 
 - Python 3.7+，能够访问配置中的 WebSocket/HTTP 服务。

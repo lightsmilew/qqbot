@@ -53,7 +53,8 @@ class QQBotBuilder:
         # 复制src目录（排除临时文件和logs文件夹）
         if self.src_dir.exists():
             exclude_dirs = ["__pycache__", ".pytest_cache", ".mypy_cache", ".coverage", "logs"]
-            exclude_files = ["*.pyc", "*.pyo", "*.pyd", ".DS_Store", "Thumbs.db", "*.log"]
+            # 增加 config.py 排除，防止将真实配置（含密钥等）打包出去
+            exclude_files = ["*.pyc", "*.pyo", "*.pyd", ".DS_Store", "Thumbs.db", "*.log", "config.py"]
             self.copy_tree_exclude(self.src_dir, self.temp_dir / "src", exclude_dirs, exclude_files)
             print("Copied src directory (excluded temp files and logs folder)")
 
@@ -187,8 +188,8 @@ python3 src/main.py
         config_template = '''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-# QQ Bot Configuration Template
-# 复制为 src/config.py 并根据实际环境修改
+QQ Bot 配置示例文件
+复制本文件为 src/config.py 并根据实际环境修改
 """
 
 # WebSocket 配置
@@ -197,114 +198,98 @@ WEBSOCKET_URI = "ws://<your-websocket-host>:<port>"
 # Http API 配置
 HTTP_URL = "http://<your-http-host>:<port>"
 
-# DeepSeek API 配置（必填）
-DEEPSEEK_API_KEY = ""
+# DeepSeek API 配置
+DEEPSEEK_API_KEY = ""            # DeepSeek API Key（必填）
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 
-# 豆包API 配置（必填）
-DOUBAO_API_KEY = ""
-DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"
-DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+# 豆包API 配置
+DOUBAO_API_KEY = ""              # 豆包 API Key（可选）
+DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"  # 豆包API基础URL
+DOUBAO_MODEL = "doubao-seed-1-6-vision-250815"                # 豆包识图模型名称
+DOUBAO_IMAGE_MODEL = "doubao-seedream-3-0-t2i-250415"         # 豆包生图模型名称
 
 # 主人账号配置（用于权限控制），例如："123456789"
 MASTER_USER_ID = ""
+MASTER_USER_CARD = "浅笑"
 
 # 机器人配置
-DEFAULT_BOT_CARD = "小喵"
-ENABLE_GROUP_CONVERSATION = True
+DEFAULT_BOT_CARD = "小喵"                # 默认群名片
+ENABLE_GROUP_CONVERSATION = True        # 启用群聊统一会话
 
 # 人格配置
-AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]
-DEFAULT_PERSONA = "猫娘"
+AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]  # 可用人格列表
+DEFAULT_PERSONA = "猫娘"                                    # 默认人格
 
-# 回复表情包概率（0~1）
+# 回复表情包概率（0~1）。用于控制每次文本回复后是否追加随机贴纸
 STICKER_REPLY_PROB = 0.35
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
 
 # 会话配置
-MAX_CONTEXT_LENGTH = 30
+MAX_CONTEXT_LENGTH = 50            # 最大上下文消息数量
+
+# 总结配置
+SUMMARY_MAX_CONTEXT_LENGTH = 200   # 最大上下文消息数量
 
 # 触发词配置
-TRIGGER_WORDS = ["小喵", "小御", "bot"]
-ENABLE_AT_TRIGGER = True
-ENABLE_KEYWORD_TRIGGER = True
-ENABLE_COMMAND_TRIGGER = True
+TRIGGER_WORDS = ["小喵", "小御", "bot"]  # 关键词触发词
+ENABLE_AT_TRIGGER = True                 # 启用@触发
+ENABLE_KEYWORD_TRIGGER = True           # 启用关键词触发
+ENABLE_COMMAND_TRIGGER = True           # 启用命令触发
+ENABLE_USER_ID_TRIGGER = False          # 启用用户ID触发
+ALLOWED_USER_IDS = []       # 允许触发回复的用户ID列表
 
 # 内容过滤配置
-ENABLE_CONTENT_FILTER = True
-ENABLE_IMAGE_FILTER = True
-
-# 权限配置
-ENABLE_ADMIN_GROUPS = True
-ENABLE_MASTER_PERMISSIONS = True
+ENABLE_CONTENT_FILTER = True   # 启用内容过滤
+ENABLE_IMAGE_FILTER = True     # 启用图片过滤
 
 # 默认管理员群聊配置（可选；示例见下，填写真实群号后启用）
 DEFAULT_ADMIN_GROUPS = [
-    # { 'group_id': '<your-group-id>', 'group_name': '管理员群聊' },
+    # {
+    #     'group_id': '<your-group-id>',
+    #     'group_name': '默认管理员群聊'
+    # },
 ]
 '''
         
-        with open(self.temp_dir / "config_template.py", 'w', encoding='utf-8') as f:
+        # 使用更直观的示例文件名，避免与真实 config.py 混淆
+        with open(self.temp_dir / "config.example.py", 'w', encoding='utf-8') as f:
             f.write(config_template)
         print("Created configuration template")
     
     def create_readme(self):
         """创建README文件"""
         print("Creating README file...")
-        
-        readme_content = '''# QQ Bot
+        # 优先使用项目根目录下维护的 README，如果不存在则生成一个基础版本
+        project_readme = self.project_root / "README.md"
+        target_readme = self.temp_dir / "README.md"
 
-## Quick Start
+        if project_readme.exists():
+            shutil.copy2(project_readme, target_readme)
+            print("Copied existing README.md from project root")
+        else:
+            readme_content = '''# QQ Bot
 
-### 1. Install Dependencies
+本压缩包为 QQBot 部署包，包含源码、依赖说明及启动脚本。
+
+## 快速开始
+
+1. 安装依赖：
 ```bash
 pip install -r requirements.txt
 ```
 
-### 2. Configuration
-1. Copy `config_template.py` to `src/config.py`
-2. Modify the configuration items in `src/config.py`:
-   - `WEBSOCKET_URI`: WebSocket connection address
-   - `DEEPSEEK_API_KEY`: DeepSeek API key
-   - `MASTER_USER_ID`: Master account ID
+2. 将 `config.example.py` 复制为 `src/config.py` 并按实际环境修改。
 
-### 3. Start Bot
-- **Windows**: Double-click `start.bat`
-- **Linux/Mac**: Run `./start.sh`
-
-## File Description
-
-- `src/`: Source code directory
-- `requirements.txt`: Python dependencies
-- `config_template.py`: Configuration template
-- `start.bat` / `start.sh`: Startup scripts
-
-## Configuration
-
-### Required Configuration
-- `WEBSOCKET_URI`: WebSocket address of QQ bot platform
-- `DEEPSEEK_API_KEY`: DeepSeek API key
-
-### Optional Configuration
-- `MASTER_USER_ID`: Master account ID (for permission control)
-- `DEFAULT_BOT_CARD`: Default bot card
-- `DEFAULT_PERSONA`: Default AI persona
-
-## Troubleshooting
-
-### Common Issues
-1. **Program won't start**: Check Python version and dependency installation
-2. **Database error**: Delete `src/qqbot_sessions.db` to let the program recreate it
-3. **Permission issues**: Ensure the program has read/write permissions
-
-### Log Viewing
-The program will output detailed logs when running, please troubleshoot based on log information.
+3. 启动（推荐直接使用 main.py）：
+```bash
+python src/main.py
+```
 '''
-        
-        with open(self.temp_dir / "README.md", 'w', encoding='utf-8') as f:
-            f.write(readme_content)
-        print("Created README file")
+            with open(target_readme, 'w', encoding='utf-8') as f:
+                f.write(readme_content)
+            print("Created default README file")
     
     def create_zip_package(self):
         """创建压缩包"""
@@ -340,15 +325,15 @@ The program will output detailed logs when running, please troubleshoot based on
         print("- src/ - Source code directory")
         print("- docs/ - Documentation")
         print("- requirements.txt - Python dependencies")
-        print("- config_template.py - Configuration template")
+        print("- config.example.py - Configuration template example")
         print("- start.bat / start.sh - Startup scripts")
         print("- README.md - Usage instructions")
         
         print("\nUsage steps:")
         print("1. Extract package to target directory")
         print("2. Install dependencies: pip install -r requirements.txt")
-        print("3. Configure: copy config_template.py to src/config.py and modify")
-        print("4. Start program: run start.bat or start.sh")
+        print("3. Configure: copy config.example.py to src/config.py and modify")
+        print("4. Start program: run python src/main.py")
     
     def build(self):
         """执行完整打包流程"""
