@@ -342,3 +342,59 @@ def claim_gift(gift_url: str):
     except Exception as e:
         logger.error(f"领取礼包失败: 未知错误, URL: {gift_url}, 错误: {e}", exc_info=True)
         return {"ret": -1, "msg": f"请求失败: {str(e)}"}
+
+def send_private_file(user_id: str, file_path: str, file_name: str = None):
+    """发送文件到私聊
+    
+    Args:
+        user_id: 接收用户ID
+        file_path: 文件路径（本地路径）
+        file_name: 文件名（可选，默认使用文件路径中的文件名）
+    
+    Returns:
+        API响应结果
+    """
+    import os
+    import base64
+    
+    # 如果没有提供文件名，从路径中提取
+    if not file_name:
+        file_name = os.path.basename(file_path)
+    
+    # 检查文件是否存在
+    if not os.path.exists(file_path):
+        logger.error(f"文件不存在: {file_path}")
+        return {"status": "error", "message": f"文件不存在: {file_path}"}
+    
+  
+    try:
+        # 读取文件并转换为 base64
+        with open(file_path, 'rb') as f:
+            file_data = f.read()
+            base64_data = base64.b64encode(file_data).decode('ascii')
+        
+        # 使用 base64:// 协议发送文件
+        file_url = f"base64://{base64_data}"
+        
+        url = f"{HTTP_URL}/send_private_msg"
+        payload = json.dumps({
+            "user_id": str(user_id),
+            "message": [
+                {
+                    "type": "file",
+                    "data": {
+                        "file": file_url,
+                        "name": file_name
+                    }
+                }
+            ]
+        })
+        headers = {
+            'Content-Type': 'application/json'
+        }
+        response = requests.request("POST", url, headers=headers, data=payload)
+        result = response.json()
+        return result
+    except Exception as e:
+        logger.error(f"发送私聊文件失败: {e}", exc_info=True)
+        return {"status": "error", "message": str(e)}

@@ -76,6 +76,17 @@ class QQBotBuilder:
         if readme_file.exists():
             shutil.copy2(readme_file, self.temp_dir / "README.md")
             print("Copied README.md")
+
+        # 复制部署脚本（如存在）
+        napcat_script = self.project_root / "NapCatDeployment.sh"
+        if napcat_script.exists():
+            shutil.copy2(napcat_script, self.temp_dir / "NapCatDeployment.sh")
+            print("Copied NapCatDeployment.sh")
+
+        qqbot_script = self.project_root / "QQBotDeployment.sh"
+        if qqbot_script.exists():
+            shutil.copy2(qqbot_script, self.temp_dir / "QQBotDeployment.sh")
+            print("Copied QQBotDeployment.sh")
     
     def copy_tree_exclude(self, src, dst, exclude_dirs, exclude_files=None):
         """复制目录树，排除指定文件夹和文件"""

@@ -886,39 +886,22 @@ class WebSocketAPI:
                     self.self_muted = False
                     await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
 
-            elif cmd == '/clear':
-                try:
-                    # 检查是否是清空所有会话的命令（仅主人可用）
-                    if len(parts) > 1 and parts[1].lower() == 'all':
-                        # 检查权限（仅主人可用）
-                        if not self.check_permission(user_id, 'master'):
-                            await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                            return
-                        
-                        # 清空所有会话和消息
-                        message_count, session_count = self.session_manager.clear_all_sessions()
-                        await self.send_reply(
-                            user_id, 
-                            f"✅ 已清空所有会话记录\n📊 删除了 {message_count} 条消息，{session_count} 个会话", 
-                            group_id
-                        )
-                    elif group_id and self.enable_group_conversation:
-                        # 群聊统一会话模式
-                        success = self.session_manager.clear_group_conversation(group_id)
-                        if success:
-                            await self.send_reply(user_id, f"群聊 {group_id} 的统一会话已清除喵~", group_id)
-                        else:
-                            await self.send_reply(user_id, "没有找到群聊会话喵~", group_id)
-                    else:
-                        # 普通会话模式
-                        success = self.session_manager.clear_session(user_id, group_id)
-                        if success:
-                            await self.send_reply(user_id, "会话已清除喵~", group_id)
-                        else:
-                            await self.send_reply(user_id, "没有找到活跃会话喵~", group_id)
-                except Exception as e:
-                    logger.error(f"❌ 清除会话时出错: {e}", exc_info=True)
-                    await self.send_reply(user_id, "清除会话失败，请稍后再试喵~", group_id)
+            elif cmd == '/cleanup':
+                # 清理命令统一入口
+                if len(parts) < 2:
+                    await self.send_reply(user_id, "用法：/cleanup <类型> [参数]\n类型：session/sessions/logs\n示例：/cleanup session", group_id)
+                    return
+                
+                sub_cmd = parts[1].lower()
+                if sub_cmd == 'session' or sub_cmd == 'sessions':
+                    await self.handle_cleanup_session_command(user_id, parts, group_id)
+                elif sub_cmd == 'logs':
+                    if not self.check_permission(user_id, 'master'):
+                        await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                        return
+                    await self.handle_cleanup_logs_command(user_id, parts, group_id)
+                else:
+                    await self.send_reply(user_id, "未知的清理类型，支持：session/sessions/logs", group_id)
                     
             elif cmd == '/sessions':
                 sessions = self.session_manager.get_user_sessions(user_id, 5)
@@ -1268,7 +1251,14 @@ class WebSocketAPI:
             # 领取礼包命令
             elif cmd == '/gift':
                 await self.handle_gift_command(user_id, parts, group_id)
-                
+            
+            # 拉取日志命令（仅主人）
+            elif cmd == '/pull' and len(parts) > 1 and parts[1].lower() == 'logs':
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                await self.handle_pull_logs_command(user_id, group_id)
+            
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
                 
@@ -1403,6 +1393,8 @@ class WebSocketAPI:
                     "action": "send_private_msg",
                     "params": {"user_id": user_id, "message": img_segment}
                 }
+            # 只记录文件名，不输出 base64 数据
+            logger.debug(f"发送随机贴纸: {pick} (目标: {'群' + str(group_id) if group_id else '私聊' + str(user_id)})")
             await self.send(payload)
         except Exception as e:
             logger.debug(f"发送随机贴纸失败: {e}")
@@ -2146,7 +2138,8 @@ class WebSocketAPI:
             help_text = """🤖 QQ机器人帮助
 
 📋 常用命令：
-/clear - 清除当前会话
+/cleanup session - 清除当前会话
+/cleanup sessions all - 清除所有会话（仅主人）
 /sessions - 查看会话列表
 /stats - 查看会话统计
 /new - 创建新会话
@@ -2177,7 +2170,11 @@ class WebSocketAPI:
 /group - 群聊管理
 /admin - 管理员群管理
 /manager - 管理员用户管理
-/friend - 好友请求审批"""
+/friend - 好友请求审批
+/pull logs - 拉取日志文件
+/cleanup logs [天数] - 清理旧日志内容（默认30天）
+/cleanup sessions all - 清除所有会话"""
+            
             
             help_text += """
 
@@ -2201,7 +2198,8 @@ class WebSocketAPI:
             if category == 'session':
                 help_text = """🐱 会话管理：
 
-/clear - 清除会话
+/cleanup session - 清除当前会话
+/cleanup sessions all - 清除所有会话（仅主人）
 /sessions - 会话列表
 /stats - 会话统计
 /new - 创建新会话"""
@@ -2371,7 +2369,7 @@ class WebSocketAPI:
                     help_text = """📋 所有命令（主人）：
 
 📋 会话管理：
-/clear /sessions /stats /new
+/cleanup session /sessions /stats /new
 
 ⚡ 内容过滤（管理员）：
 /blacklist /word /violations /recalls /filter stats
@@ -2402,7 +2400,7 @@ class WebSocketAPI:
                     help_text = """📋 管理员命令：
 
 📋 会话管理：
-/clear /sessions /stats /new
+/cleanup session /sessions /stats /new
 
 ⚡ 内容过滤：
 /blacklist /word /violations /recalls /filter stats
@@ -2424,7 +2422,7 @@ class WebSocketAPI:
                     help_text = """📋 用户命令：
 
 📋 会话管理：
-/clear /sessions /stats /new
+/cleanup session /sessions /stats /new
 
 📊 数据查询：
 /summary /gsearch
@@ -3804,3 +3802,147 @@ class WebSocketAPI:
         except Exception as e:
             logger.error(f"处理领取礼包命令时出错: {e}", exc_info=True)
             await self.send_reply(user_id, "❌ 处理命令时出错，请稍后再试", group_id)
+    
+    async def handle_pull_logs_command(self, user_id: str, group_id: str = None):
+        """处理拉取日志命令（仅主人可用）"""
+        try:
+            # 获取项目根目录（src的父目录）
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            project_root = os.path.dirname(current_dir)
+            logs_dir = os.path.join(project_root, "logs")
+            
+            # 检查logs目录是否存在
+            if not os.path.exists(logs_dir):
+                await self.send_reply(user_id, "❌ logs目录不存在", group_id)
+                return
+            
+            # 获取所有日志文件
+            log_files = []
+            for filename in os.listdir(logs_dir):
+                file_path = os.path.join(logs_dir, filename)
+                if os.path.isfile(file_path):
+                    log_files.append((filename, file_path))
+            
+            if not log_files:
+                await self.send_reply(user_id, "📋 logs目录下没有文件", group_id)
+                return
+            
+            # 发送开始提示
+            await self.send_reply(user_id, f"📤 开始发送日志文件，共 {len(log_files)} 个文件...", group_id)
+            
+            # 逐个发送文件到主人账号
+            success_count = 0
+            fail_count = 0
+            for filename, file_path in log_files:
+                try:
+                    result = http_api.send_private_file(self.master_user_id, file_path, filename)
+                    if result.get('status') == 'ok' or result.get('ret') == 0:
+                        success_count += 1
+                        logger.info(f"成功发送日志文件到主人: {filename}")
+                    else:
+                        fail_count += 1
+                        error_msg = result.get('message', result.get('msg', '未知错误'))
+                        logger.warning(f"发送日志文件失败: {filename}, 错误: {error_msg}")
+                except Exception as e:
+                    fail_count += 1
+                    logger.error(f"发送日志文件异常: {filename}, 错误: {e}", exc_info=True)
+                
+                # 避免发送过快，添加短暂延迟
+                await asyncio.sleep(0.5)
+            
+            # 发送完成提示
+            summary = f"✅ 日志文件发送完成\n成功: {success_count} 个\n失败: {fail_count} 个"
+            await self.send_reply(user_id, summary, group_id)
+            
+        except Exception as e:
+            logger.error(f"拉取日志命令处理失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 拉取日志失败: {str(e)}", group_id)
+    
+    async def handle_cleanup_session_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理清理会话命令"""
+        try:
+            # 检查是否是清空所有会话的命令（仅主人可用）
+            if len(parts) > 2 and parts[2].lower() == 'all':
+                # 检查权限（仅主人可用）
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                
+                # 清空所有会话和消息
+                message_count, session_count = self.session_manager.clear_all_sessions()
+                await self.send_reply(
+                    user_id, 
+                    f"✅ 已清空所有会话记录\n📊 删除了 {message_count} 条消息，{session_count} 个会话", 
+                    group_id
+                )
+            elif group_id and self.enable_group_conversation:
+                # 群聊统一会话模式
+                success = self.session_manager.clear_group_conversation(group_id)
+                if success:
+                    await self.send_reply(user_id, f"群聊 {group_id} 的统一会话已清除喵~", group_id)
+                else:
+                    await self.send_reply(user_id, "没有找到群聊会话喵~", group_id)
+            else:
+                # 普通会话模式
+                success = self.session_manager.clear_session(user_id, group_id)
+                if success:
+                    await self.send_reply(user_id, "会话已清除喵~", group_id)
+                else:
+                    await self.send_reply(user_id, "没有找到活跃会话喵~", group_id)
+        except Exception as e:
+            logger.error(f"❌ 清除会话时出错: {e}", exc_info=True)
+            await self.send_reply(user_id, "清除会话失败，请稍后再试喵~", group_id)
+    
+    async def handle_cleanup_logs_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理清理日志命令（仅主人可用）"""
+        try:
+            # 解析天数参数，默认30天
+            days = 30
+            if len(parts) > 2:
+                try:
+                    days = int(parts[2])
+                    if days < 1:
+                        await self.send_reply(user_id, "❌ 清理天数必须大于0", group_id)
+                        return
+                except ValueError:
+                    await self.send_reply(user_id, "❌ 清理天数必须是数字，用法：/cleanup logs [天数]", group_id)
+                    return
+            
+            # 导入清理日志函数
+            from data.db_maintenance import cleanup_old_logs
+            
+            # 发送开始提示
+            await self.send_reply(user_id, f"🧹 开始清理 {days} 天之前的日志内容...", group_id)
+            
+            # 执行清理（使用 StringIO 捕获输出）
+            import io
+            import sys
+            from contextlib import redirect_stdout
+            
+            output_buffer = io.StringIO()
+            with redirect_stdout(output_buffer):
+                processed_files = cleanup_old_logs(days=days)
+            
+            output_text = output_buffer.getvalue()
+            
+            # 构建回复消息
+            if processed_files:
+                total_removed = sum(info['removed_lines'] for info in processed_files.values())
+                result_text = f"✅ 日志清理完成\n\n"
+                result_text += f"处理文件数: {len(processed_files)}\n"
+                result_text += f"删除总行数: {total_removed}\n\n"
+                
+                # 添加每个文件的详细信息
+                for filename, info in processed_files.items():
+                    result_text += f"📄 {filename}:\n"
+                    result_text += f"  - 删除: {info['removed_lines']} 行\n"
+                    result_text += f"  - 保留: {info['kept_lines']} 行\n"
+            else:
+                result_text = f"📋 没有需要清理的日志内容（所有日志都在 {days} 天内）"
+            
+            await self.send_reply(user_id, result_text, group_id)
+            logger.info(f"主人 {user_id} 清理了日志（{days}天之前）")
+            
+        except Exception as e:
+            logger.error(f"清理日志命令处理失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 清理日志失败: {str(e)}", group_id)

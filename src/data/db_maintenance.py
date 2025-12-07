@@ -184,6 +184,121 @@ def cleanup_old_records(days: int = 30):
         conn.commit()
     print(f"已清理旧记录：message_cache={removed['message_cache']}, violations={removed['violations']}")
 
+def cleanup_old_logs(days: int = 30, logs_dir: str = "logs"):
+    """清理旧日志文件内容（删除指定天数之前的日志行，保留文件）
+    
+    解析日志文件中的日期，删除超过指定天数的日志行。
+    日志格式: [2025-11-21 11:36:02] [INFO] [websocket] - 消息内容
+    
+    Args:
+        days: 清理多少天之前的日志内容
+        logs_dir: 日志目录路径（默认：logs）
+    
+    Returns:
+        处理过的文件列表和删除的行数统计
+    """
+    import re
+    
+    # 获取项目根目录（src/data 的父目录的父目录）
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.dirname(os.path.dirname(current_dir))
+    logs_path = os.path.join(project_root, logs_dir)
+    
+    if not os.path.exists(logs_path):
+        print(f"日志目录不存在: {logs_path}")
+        return {}
+    
+    # 计算时间阈值
+    threshold_time = get_cst_now() - timedelta(days=days)
+    threshold_date_str = threshold_time.strftime('%Y-%m-%d')
+    
+    # 要清理的日志文件模式
+    log_patterns = ['all.log', 'error.log']
+    processed_files = {}
+    
+    # 日志日期格式正则: [2025-11-21 11:36:02]
+    date_pattern = re.compile(r'^\[(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}\]')
+    
+    # 遍历日志目录
+    for filename in os.listdir(logs_path):
+        file_path = os.path.join(logs_path, filename)
+        
+        # 只处理文件，跳过目录
+        if not os.path.isfile(file_path):
+            continue
+        
+        # 检查是否匹配日志文件模式（包括轮转文件，如 all.log.1, error.log.2）
+        is_log_file = False
+        for pattern in log_patterns:
+            if filename == pattern or filename.startswith(pattern + '.'):
+                is_log_file = True
+                break
+        
+        if not is_log_file:
+            continue
+        
+        try:
+            # 读取文件内容
+            with open(file_path, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+            
+            if not lines:
+                continue
+            
+            # 过滤出需要保留的行（日期在阈值之后的）
+            kept_lines = []
+            removed_count = 0
+            
+            for line in lines:
+                line = line.rstrip('\n\r')
+                if not line.strip():
+                    # 保留空行
+                    kept_lines.append(line)
+                    continue
+                
+                # 尝试提取日期
+                match = date_pattern.match(line)
+                if match:
+                    log_date_str = match.group(1)
+                    # 比较日期字符串（格式：YYYY-MM-DD）
+                    if log_date_str >= threshold_date_str:
+                        kept_lines.append(line)
+                    else:
+                        removed_count += 1
+                else:
+                    # 无法解析日期的行，可能是多行日志的后续行，保留
+                    # 或者检查上一行是否被保留
+                    if kept_lines:
+                        kept_lines.append(line)
+                    else:
+                        # 如果第一行就无法解析日期，可能是文件格式问题，保留该行
+                        kept_lines.append(line)
+            
+            # 如果有删除的行，写回文件
+            if removed_count > 0:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    for line in kept_lines:
+                        f.write(line + '\n')
+                
+                processed_files[filename] = {
+                    'removed_lines': removed_count,
+                    'kept_lines': len(kept_lines)
+                }
+                print(f"✅ {filename}: 删除了 {removed_count} 行，保留了 {len(kept_lines)} 行")
+            else:
+                print(f"📋 {filename}: 没有需要清理的内容（所有日志都在 {days} 天内）")
+                
+        except Exception as e:
+            print(f"❌ 处理日志文件失败 {filename}: {e}")
+    
+    if processed_files:
+        total_removed = sum(info['removed_lines'] for info in processed_files.values())
+        print(f"\n✅ 清理完成：共处理 {len(processed_files)} 个文件，删除 {total_removed} 行日志")
+    else:
+        print(f"\n📋 没有需要清理的日志内容（{days}天之前）")
+    
+    return processed_files
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """构建命令行参数解析器"""
@@ -225,7 +340,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="清理多少天之前的数据（默认：30）",
     )
 
-    # 5. 导出用户数据
+    # 5. 清理旧日志文件
+    cleanup_logs_parser = subparsers.add_parser(
+        "cleanup-logs", help="清理旧日志文件（all.log 和 error.log 及其轮转文件）"
+    )
+    cleanup_logs_parser.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="清理多少天之前的日志文件（默认：30）",
+    )
+    cleanup_logs_parser.add_argument(
+        "--logs-dir",
+        default="logs",
+        help="日志目录路径（默认：logs）",
+    )
+
+    # 6. 导出用户数据
     export_parser = subparsers.add_parser("export-user", help="导出指定用户的会话数据")
     export_parser.add_argument(
         "user_id",
@@ -261,6 +392,8 @@ def run_cli_mode():
         cleanup_old_data(days=args.days)
     elif args.command == "cleanup-records":
         cleanup_old_records(days=args.days)
+    elif args.command == "cleanup-logs":
+        cleanup_old_logs(days=args.days, logs_dir=args.logs_dir)
     elif args.command == "export-user":
         export_user_data(args.user_id)
     elif args.command == "vacuum":
@@ -276,13 +409,14 @@ def run_interactive_mode():
     print("2. 备份数据库")
     print("3. 清理旧会话数据（会话/消息）")
     print("4. 清理旧记录（违规/消息缓存）")
-    print("5. 导出用户数据")
-    print("6. 数据库压缩（VACUUM）")
-    print("7. 退出")
+    print("5. 清理旧日志文件（all.log/error.log）")
+    print("6. 导出用户数据")
+    print("7. 数据库压缩（VACUUM）")
+    print("8. 退出")
 
     while True:
         try:
-            choice = input("\n请选择操作 (1-7): ").strip()
+            choice = input("\n请选择操作 (1-8): ").strip()
 
             if choice == "1":
                 show_database_stats()
@@ -297,12 +431,16 @@ def run_interactive_mode():
                 days = int(days) if days.isdigit() else 30
                 cleanup_old_records(days)
             elif choice == "5":
+                days = input("请输入清理天数 (默认30天): ").strip()
+                days = int(days) if days.isdigit() else 30
+                cleanup_old_logs(days)
+            elif choice == "6":
                 user_id = input("请输入用户ID: ").strip()
                 if user_id:
                     export_user_data(user_id)
-            elif choice == "6":
-                vacuum_database()
             elif choice == "7":
+                vacuum_database()
+            elif choice == "8":
                 print("再见喵~")
                 break
             else:
