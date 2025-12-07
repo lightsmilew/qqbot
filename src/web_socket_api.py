@@ -887,33 +887,43 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
 
             elif cmd == '/cleanup':
-                # 清理命令统一入口
+                # 清理命令统一入口（仅保留 logs）
                 if len(parts) < 2:
-                    await self.send_reply(user_id, "用法：/cleanup <类型> [参数]\n类型：session/sessions/logs\n示例：/cleanup session", group_id)
+                    await self.send_reply(user_id, "用法：/cleanup logs [天数]\n示例：/cleanup logs 30", group_id)
                     return
                 
                 sub_cmd = parts[1].lower()
-                if sub_cmd == 'session' or sub_cmd == 'sessions':
-                    await self.handle_cleanup_session_command(user_id, parts, group_id)
-                elif sub_cmd == 'logs':
+                if sub_cmd == 'logs':
                     if not self.check_permission(user_id, 'master'):
                         await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                         return
                     await self.handle_cleanup_logs_command(user_id, parts, group_id)
                 else:
-                    await self.send_reply(user_id, "未知的清理类型，支持：session/sessions/logs", group_id)
+                    await self.send_reply(user_id, "用法：/cleanup logs [天数]", group_id)
                     
             elif cmd == '/sessions':
-                sessions = self.session_manager.get_user_sessions(user_id, 5)
-                if sessions:
-                    session_list = "📋 最近的会话：\n"
-                    for i, session in enumerate(sessions, 1):
-                        session_type = "群聊" if session['group_id'] else "私聊"
-                        session_list += f"{i}. {session_type} - {session['message_count']}条消息\n"
+                # 支持子命令：/sessions [clear [all] | new]
+                if len(parts) > 1:
+                    sub_cmd = parts[1].lower()
+                    if sub_cmd == 'clear':
+                        await self.handle_cleanup_session_command(user_id, parts, group_id)
+                    elif sub_cmd == 'new':
+                        new_session_id = self.session_manager.switch_session(user_id, group_id)
+                        await self.send_reply(user_id, "已创建新会话喵~", group_id)
+                    else:
+                        await self.send_reply(user_id, "用法：/sessions [clear [all] | new]\n示例：/sessions new", group_id)
                 else:
-                    session_list = "没有找到会话记录喵~"
-                
-                await self.send_reply(user_id, session_list, group_id)
+                    # 默认显示会话列表
+                    sessions = self.session_manager.get_user_sessions(user_id, 5)
+                    if sessions:
+                        session_list = "📋 最近的会话：\n"
+                        for i, session in enumerate(sessions, 1):
+                            session_type = "群聊" if session['group_id'] else "私聊"
+                            session_list += f"{i}. {session_type} - {session['message_count']}条消息\n"
+                    else:
+                        session_list = "没有找到会话记录喵~"
+                    
+                    await self.send_reply(user_id, session_list, group_id)
                 
             elif cmd == '/stats':
                 stats = self.session_manager.get_session_stats(user_id)
@@ -953,10 +963,6 @@ class WebSocketAPI:
 
             
                 
-            elif cmd == '/new':
-                new_session_id = self.session_manager.switch_session(user_id, group_id)
-                await self.send_reply(user_id, "已创建新会话喵~", group_id)
-            
             elif cmd =='/gsearch':
                 # 群聊历史关键词搜索：/gsearch <关键词> [群号] [条数]
                 try:
@@ -2138,11 +2144,11 @@ class WebSocketAPI:
             help_text = """🤖 QQ机器人帮助
 
 📋 常用命令：
-/cleanup session - 清除当前会话
-/cleanup sessions all - 清除所有会话（仅主人）
 /sessions - 查看会话列表
+/sessions clear - 清除当前会话
+/sessions clear all - 清除所有会话（仅主人）
+/sessions new - 创建新会话
 /stats - 查看会话统计
-/new - 创建新会话
 /draw <提示词> - 生成图片
 /gift - 礼包管理
 /summary [群号] [条数] - 群聊消息总结"""
@@ -2173,7 +2179,7 @@ class WebSocketAPI:
 /friend - 好友请求审批
 /pull logs - 拉取日志文件
 /cleanup logs [天数] - 清理旧日志内容（默认30天）
-/cleanup sessions all - 清除所有会话"""
+/sessions clear all - 清除所有会话"""
             
             
             help_text += """
@@ -2198,11 +2204,11 @@ class WebSocketAPI:
             if category == 'session':
                 help_text = """🐱 会话管理：
 
-/cleanup session - 清除当前会话
-/cleanup sessions all - 清除所有会话（仅主人）
-/sessions - 会话列表
-/stats - 会话统计
-/new - 创建新会话"""
+/sessions - 查看会话列表
+/sessions clear - 清除当前会话
+/sessions clear all - 清除所有会话（仅主人）
+/sessions new - 创建新会话
+/stats - 查看会话统计"""
                 
             elif category == 'filter':
                 help_text = """🛡️ 内容过滤：
@@ -2369,7 +2375,7 @@ class WebSocketAPI:
                     help_text = """📋 所有命令（主人）：
 
 📋 会话管理：
-/cleanup session /sessions /stats /new
+/sessions /sessions clear /sessions new /stats
 
 ⚡ 内容过滤（管理员）：
 /blacklist /word /violations /recalls /filter stats
@@ -2400,7 +2406,7 @@ class WebSocketAPI:
                     help_text = """📋 管理员命令：
 
 📋 会话管理：
-/cleanup session /sessions /stats /new
+/sessions /sessions clear /sessions new /stats
 
 ⚡ 内容过滤：
 /blacklist /word /violations /recalls /filter stats
@@ -2422,7 +2428,7 @@ class WebSocketAPI:
                     help_text = """📋 用户命令：
 
 📋 会话管理：
-/cleanup session /sessions /stats /new
+/sessions /sessions clear /sessions new /stats
 
 📊 数据查询：
 /summary /gsearch
@@ -3859,9 +3865,10 @@ class WebSocketAPI:
             await self.send_reply(user_id, f"❌ 拉取日志失败: {str(e)}", group_id)
     
     async def handle_cleanup_session_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理清理会话命令"""
+        """处理清理会话命令（通过 /sessions clear 调用）"""
         try:
             # 检查是否是清空所有会话的命令（仅主人可用）
+            # parts: ['/sessions', 'clear', 'all'] 或 ['/sessions', 'clear']
             if len(parts) > 2 and parts[2].lower() == 'all':
                 # 检查权限（仅主人可用）
                 if not self.check_permission(user_id, 'master'):
@@ -3912,33 +3919,23 @@ class WebSocketAPI:
             from data.db_maintenance import cleanup_old_logs
             
             # 发送开始提示
-            await self.send_reply(user_id, f"🧹 开始清理 {days} 天之前的日志内容...", group_id)
+            await self.send_reply(user_id, f"🧹 开始清理 {days} 天之前的日志文件...", group_id)
             
-            # 执行清理（使用 StringIO 捕获输出）
-            import io
-            import sys
-            from contextlib import redirect_stdout
-            
-            output_buffer = io.StringIO()
-            with redirect_stdout(output_buffer):
-                processed_files = cleanup_old_logs(days=days)
-            
-            output_text = output_buffer.getvalue()
+            # 执行清理
+            deleted_files = cleanup_old_logs(days=days)
             
             # 构建回复消息
-            if processed_files:
-                total_removed = sum(info['removed_lines'] for info in processed_files.values())
+            if deleted_files:
                 result_text = f"✅ 日志清理完成\n\n"
-                result_text += f"处理文件数: {len(processed_files)}\n"
-                result_text += f"删除总行数: {total_removed}\n\n"
+                result_text += f"删除文件数: {len(deleted_files)}\n\n"
                 
                 # 添加每个文件的详细信息
-                for filename, info in processed_files.items():
-                    result_text += f"📄 {filename}:\n"
-                    result_text += f"  - 删除: {info['removed_lines']} 行\n"
-                    result_text += f"  - 保留: {info['kept_lines']} 行\n"
+                for filename, info in deleted_files.items():
+                    result_text += f"🗑️ {filename}\n"
+                    if info.get('date') and info['date'] != '未知':
+                        result_text += f"  (日期: {info['date']})\n"
             else:
-                result_text = f"📋 没有需要清理的日志内容（所有日志都在 {days} 天内）"
+                result_text = f"📋 没有需要清理的日志文件（所有日志都在 {days} 天内）"
             
             await self.send_reply(user_id, result_text, group_id)
             logger.info(f"主人 {user_id} 清理了日志（{days}天之前）")

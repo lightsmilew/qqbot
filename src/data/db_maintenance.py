@@ -22,7 +22,7 @@ import argparse
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from datetime import datetime, timezone, timedelta
-from database import DatabaseManager
+from data.database import DatabaseManager
 from session_manager import SessionManager
 
 # 定义东八区
@@ -185,17 +185,17 @@ def cleanup_old_records(days: int = 30):
     print(f"已清理旧记录：message_cache={removed['message_cache']}, violations={removed['violations']}")
 
 def cleanup_old_logs(days: int = 30, logs_dir: str = "logs"):
-    """清理旧日志文件内容（删除指定天数之前的日志行，保留文件）
+    """清理旧日志文件（直接删除指定天数之前的日志文件）
     
-    解析日志文件中的日期，删除超过指定天数的日志行。
-    日志格式: [2025-11-21 11:36:02] [INFO] [websocket] - 消息内容
+    对于按日期轮转的日志文件（如 all-2025-01-21.log），直接删除整个文件。
+    对于按大小轮转的日志文件（如 error-1.log），检查文件内容日期后决定是否删除。
     
     Args:
-        days: 清理多少天之前的日志内容
+        days: 清理多少天之前的日志文件
         logs_dir: 日志目录路径（默认：logs）
     
     Returns:
-        处理过的文件列表和删除的行数统计
+        删除的文件列表统计
     """
     import re
     
@@ -212,9 +212,7 @@ def cleanup_old_logs(days: int = 30, logs_dir: str = "logs"):
     threshold_time = get_cst_now() - timedelta(days=days)
     threshold_date_str = threshold_time.strftime('%Y-%m-%d')
     
-    # 要清理的日志文件模式
-    log_patterns = ['all.log', 'error.log']
-    processed_files = {}
+    deleted_files = {}
     
     # 日志日期格式正则: [2025-11-21 11:36:02]
     date_pattern = re.compile(r'^\[(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}\]')
@@ -227,77 +225,62 @@ def cleanup_old_logs(days: int = 30, logs_dir: str = "logs"):
         if not os.path.isfile(file_path):
             continue
         
-        # 检查是否匹配日志文件模式（包括轮转文件，如 all.log.1, error.log.2）
-        is_log_file = False
-        for pattern in log_patterns:
-            if filename == pattern or filename.startswith(pattern + '.'):
-                is_log_file = True
-                break
-        
-        if not is_log_file:
+        # 跳过当前正在使用的日志文件
+        if filename == 'all.log' or filename == 'error.log':
             continue
         
-        try:
-            # 读取文件内容
-            with open(file_path, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
-            
-            if not lines:
+        should_delete = False
+        file_date_str = None
+        
+        # 检查 all-YYYY-MM-DD.log 格式的文件（按日期轮转）
+        all_date_match = re.match(r'^all-(\d{4}-\d{2}-\d{2})\.log$', filename)
+        if all_date_match:
+            file_date_str = all_date_match.group(1)
+            # 如果文件日期早于阈值，直接删除
+            if file_date_str < threshold_date_str:
+                should_delete = True
+        
+        # 检查 error-N.log 格式的文件（按大小轮转）
+        elif re.match(r'^error-\d+\.log$', filename):
+            # 对于按大小轮转的文件，需要检查文件内容中的日期
+            try:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    # 只读取前几行来检查日期
+                    first_lines = [f.readline() for _ in range(10)]
+                
+                # 查找第一个有效的日期
+                for line in first_lines:
+                    if not line.strip():
+                        continue
+                    match = date_pattern.match(line.strip())
+                    if match:
+                        file_date_str = match.group(1)
+                        # 如果文件中的日期早于阈值，删除文件
+                        if file_date_str < threshold_date_str:
+                            should_delete = True
+                        break
+            except Exception as e:
+                print(f"⚠️ 读取文件失败 {filename}: {e}，跳过")
                 continue
-            
-            # 过滤出需要保留的行（日期在阈值之后的）
-            kept_lines = []
-            removed_count = 0
-            
-            for line in lines:
-                line = line.rstrip('\n\r')
-                if not line.strip():
-                    # 保留空行
-                    kept_lines.append(line)
-                    continue
-                
-                # 尝试提取日期
-                match = date_pattern.match(line)
-                if match:
-                    log_date_str = match.group(1)
-                    # 比较日期字符串（格式：YYYY-MM-DD）
-                    if log_date_str >= threshold_date_str:
-                        kept_lines.append(line)
-                    else:
-                        removed_count += 1
-                else:
-                    # 无法解析日期的行，可能是多行日志的后续行，保留
-                    # 或者检查上一行是否被保留
-                    if kept_lines:
-                        kept_lines.append(line)
-                    else:
-                        # 如果第一行就无法解析日期，可能是文件格式问题，保留该行
-                        kept_lines.append(line)
-            
-            # 如果有删除的行，写回文件
-            if removed_count > 0:
-                with open(file_path, 'w', encoding='utf-8') as f:
-                    for line in kept_lines:
-                        f.write(line + '\n')
-                
-                processed_files[filename] = {
-                    'removed_lines': removed_count,
-                    'kept_lines': len(kept_lines)
+        
+        # 执行删除
+        if should_delete:
+            try:
+                os.remove(file_path)
+                deleted_files[filename] = {
+                    'date': file_date_str or '未知',
+                    'deleted': True
                 }
-                print(f"✅ {filename}: 删除了 {removed_count} 行，保留了 {len(kept_lines)} 行")
-            else:
-                print(f"📋 {filename}: 没有需要清理的内容（所有日志都在 {days} 天内）")
-                
-        except Exception as e:
-            print(f"❌ 处理日志文件失败 {filename}: {e}")
+                print(f"✅ 已删除日志文件: {filename} (日期: {file_date_str or '未知'})")
+            except Exception as e:
+                print(f"❌ 删除日志文件失败 {filename}: {e}")
     
-    if processed_files:
-        total_removed = sum(info['removed_lines'] for info in processed_files.values())
-        print(f"\n✅ 清理完成：共处理 {len(processed_files)} 个文件，删除 {total_removed} 行日志")
+    if deleted_files:
+        print(f"\n✅ 清理完成：共删除 {len(deleted_files)} 个日志文件")
     else:
-        print(f"\n📋 没有需要清理的日志内容（{days}天之前）")
+        print(f"\n📋 没有需要清理的日志文件（{days}天之前）")
     
-    return processed_files
+    return deleted_files
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -413,11 +396,11 @@ def run_interactive_mode():
     print("6. 导出用户数据")
     print("7. 数据库压缩（VACUUM）")
     print("8. 退出")
-
+    
     while True:
         try:
             choice = input("\n请选择操作 (1-8): ").strip()
-
+            
             if choice == "1":
                 show_database_stats()
             elif choice == "2":
@@ -445,7 +428,7 @@ def run_interactive_mode():
                 break
             else:
                 print("无效选择，请重新输入")
-
+                
         except KeyboardInterrupt:
             print("\n\n再见喵~")
             break
