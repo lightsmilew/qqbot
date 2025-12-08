@@ -30,27 +30,27 @@ class DatabaseManager:
         conn = self.get_connection()
         cursor = conn.cursor()
         
-        # 创建用户表
+        # 创建用户表（移除 group_name，支持同一 user 在多个群记录）
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS users (
-                user_id TEXT PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT,
                 nickname TEXT,
                 card TEXT,
                 group_id TEXT,
-                group_name TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(user_id, group_id)
             )
         ''')
         
-        # 创建会话表
+        # 创建会话表（移除 context 字段）
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS sessions (
                 session_id TEXT PRIMARY KEY,
                 user_id TEXT,
                 group_id TEXT,
                 session_type TEXT CHECK(session_type IN ('private', 'group')),
-                context TEXT,  -- 存储会话上下文的JSON
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 is_active BOOLEAN DEFAULT 1,
@@ -118,12 +118,11 @@ class DatabaseManager:
             )
         ''')
         
-        # 创建违禁图片表
+        # 创建违禁图片表（移除 image_hash 字段）
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS banned_images (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 image_file TEXT UNIQUE,
-                image_hash TEXT,
                 violation_reason TEXT,
                 severity TEXT CHECK(severity IN ('warning', 'block', 'mute')),
                 added_by TEXT,
@@ -166,6 +165,17 @@ class DatabaseManager:
                 group_id TEXT,
                 content TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        # 创建图片缓存表：存储图片的base64，用于还原（按文件名唯一）
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS image_cache (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file_name TEXT,
+                image_base64 TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(file_name)
             )
         ''')
         
@@ -433,15 +443,15 @@ class DatabaseManager:
             ]
     
     def upsert_user(self, user_id: str, nickname: str = None, card: str = None, 
-                   group_id: str = None, group_name: str = None):
+                   group_id: str = None):
         """插入或更新用户信息"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT OR REPLACE INTO users 
-                (user_id, nickname, card, group_id, group_name, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-            ''', (user_id, nickname, card, group_id, group_name, get_current_timestamp()))
+                (user_id, nickname, card, group_id, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (user_id, nickname, card, group_id, get_current_timestamp()))
             conn.commit()
     
     def create_session(self, user_id: str, group_id: str = None, 
@@ -463,9 +473,9 @@ class DatabaseManager:
             current_time = get_current_timestamp()
             cursor.execute('''
                 INSERT INTO sessions 
-                (session_id, user_id, group_id, session_type, context, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', (session_id, user_id, group_id, session_type, '{}', current_time, current_time))
+                (session_id, user_id, group_id, session_type, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (session_id, user_id, group_id, session_type, current_time, current_time))
             conn.commit()
         
         return session_id
@@ -492,8 +502,8 @@ class DatabaseManager:
             current_time = get_current_timestamp()
             cursor.execute('''
                 INSERT INTO sessions 
-                (session_id, user_id, group_id, session_type, context, is_group_conversation, created_at, updated_at)
-                VALUES (?, ?, ?, 'group', '{}', 1, ?, ?)
+                (session_id, user_id, group_id, session_type, is_group_conversation, created_at, updated_at)
+                VALUES (?, ?, ?, 'group', 1, ?, ?)
             ''', (session_id, 'group', group_id, current_time, current_time))
             conn.commit()
             
@@ -598,36 +608,20 @@ class DatabaseManager:
             
             return list(reversed(messages))  # 按时间正序返回
     
-    def get_session_context(self, session_id: str) -> Dict:
-        """获取会话上下文"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT context FROM sessions WHERE session_id = ?
-            ''', (session_id,))
-            result = cursor.fetchone()
-            return json.loads(result[0]) if result and result[0] else {}
+   
     
-    def update_session_context(self, session_id: str, context: Dict):
-        """更新会话上下文"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                UPDATE sessions SET context = ?, updated_at = ?
-                WHERE session_id = ?
-            ''', (json.dumps(context), get_current_timestamp(), session_id))
-            conn.commit()
-    
-    def clear_session(self, session_id: str):
-        """清除会话消息"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('DELETE FROM messages WHERE session_id = ?', (session_id,))
-            cursor.execute('''
-                UPDATE sessions SET context = '{}', updated_at = ?
-                WHERE session_id = ?
-            ''', (get_current_timestamp(), session_id))
-            conn.commit()
+    def clear_session(self, session_id: str) -> bool:
+        """清除指定会话及其消息（删除 messages 与 sessions 记录）"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('DELETE FROM messages WHERE session_id = ?', (session_id,))
+                cursor.execute('DELETE FROM sessions WHERE session_id = ?', (session_id,))
+                conn.commit()
+            return True
+        except Exception as e:
+            logger.error(f"清除会话失败: {e}", exc_info=True)
+            return False
     
     def get_user_sessions(self, user_id: str, limit: int = 10) -> List[Dict]:
         """获取用户的会话列表"""
@@ -1104,6 +1098,19 @@ class DatabaseManager:
                 VALUES (?, ?, ?, ?, ?)
             ''', (message_id, user_id, group_id, content, get_current_timestamp()))
             conn.commit()
+
+    def cache_image(self, file_name: str, image_base64: str):
+        """缓存图片的base64内容，用于还原（按文件名唯一）"""
+        if not file_name or not image_base64:
+            return
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT OR REPLACE INTO image_cache
+                (file_name, image_base64, created_at)
+                VALUES (?, ?, ?)
+            ''', (file_name or '', image_base64, get_current_timestamp()))
+            conn.commit()
     
     # 权限管理方法
     def get_user_level(self, user_id: str) -> Optional[str]:
@@ -1202,6 +1209,26 @@ class DatabaseManager:
                     'content': row[3],
                     'created_at': row[4]
                 }
+            return None
+
+    def get_cached_image_by_name(self, file_name: str) -> Optional[str]:
+        """根据文件名获取图片base64"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    SELECT image_base64
+                    FROM image_cache
+                    WHERE file_name = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                ''', (file_name,))
+                row = cursor.fetchone()
+                if row:
+                    return row[0]
+                return None
+        except Exception as e:
+            logger.error(f"获取图片缓存失败: {e}", exc_info=True)
             return None
     
     def delete_cached_message(self, message_id: str):

@@ -1,5 +1,3 @@
-from re import L
-import re
 import websockets
 import json
 import sys
@@ -8,7 +6,7 @@ import asyncio
 import random
 import base64
 import requests
-from datetime import datetime, time, timezone, timedelta
+from datetime import datetime, timezone, timedelta
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import model_api as model_api
@@ -296,7 +294,6 @@ class WebSocketAPI:
                 await asyncio.sleep(3600)
     
 
-
     async def close(self):
         if self.connection is not None:
             await self.connection.close()
@@ -314,6 +311,7 @@ class WebSocketAPI:
         nickname = sender.get('nickname') or str(sender.get('user_id', ''))
         content = ''
         image_urls = []
+        image_names = []
         replied_message_id = None
         replied_message_content = None
         
@@ -323,7 +321,19 @@ class WebSocketAPI:
             if seg.get('type') == 'text':
                 content += seg.get('data', {}).get('text', '')
             elif seg.get('type') == 'image':
-                image_urls.append(seg.get('data', {}).get('url', ''))
+                img_data = seg.get('data', {})
+                # 必须存在 file 字段，否则报错并跳过
+                img_file = img_data.get('file', '')
+                if not img_file:
+                    logger.warning("图片消息缺少 file 字段，已跳过该图片")
+                    continue
+                # 使用 url 字段获取 base64，file 字段作为文件名
+                img_url = img_data.get('url', '')
+                if img_url:
+                    image_urls.append(img_url)
+                    image_names.append(img_file)
+                else:
+                    logger.warning(f"图片消息缺少 url 字段，无法获取 base64: {img_file}")
             elif seg.get('type') == 'at':
                 # 处理@消息（私聊中较少见，但保持一致性）
                 at_qq = seg.get('data', {}).get('qq', '')
@@ -336,9 +346,7 @@ class WebSocketAPI:
                 if replied_message_id:
                     rep_text, rep_imgs = tl.get_original_message_content(str(replied_message_id))
                     replied_message_content = rep_text
-                    # 将回复中的图片也纳入当前上下文图片列表（可选）
-                    if rep_imgs:
-                        image_urls.extend([u for u in rep_imgs if u])
+                    # 回复消息中的图片不计入当前消息的图片列表，避免日志误报 [图片]
                     if replied_message_content:
                         logger.debug(f"[私聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
         
@@ -349,11 +357,21 @@ class WebSocketAPI:
         if replied_message_content:
             content = f"[回复消息: {replied_message_content}] {content}".strip()
         
-        # 构建显示内容，如果有图片则添加占位符
+        # 获取消息ID
+        message_id = data.get('message_id')
+        
+        # 构建显示内容，如果有图片则添加占位符与文件名
         display_content = content
         if image_urls:
-            display_content += " [图片]"
-        logger.info(f"[私聊]{nickname}: {display_content}")
+            name_part = f" ({', '.join(image_names)})" if image_names else ""
+            display_content += f" [图片{name_part}]"
+        # 如果有被回复的消息ID，在显示内容中添加
+        if replied_message_id:
+            display_content = f"[回复:{replied_message_id}] {display_content}"
+        # 在日志中记录：私聊ID置于 [私聊:xxx]，消息ID置于其后并置于中括号
+        private_tag = f"[私聊:{user_id}]" if user_id else "[私聊]"
+        msg_tag = f"[消息:{message_id}]" if message_id else ""
+        logger.info(f"{private_tag}{msg_tag} {nickname}: {display_content}")
         
         # 自我禁言：除了解禁命令外全部忽略
         if getattr(self, 'self_muted', False):
@@ -362,14 +380,18 @@ class WebSocketAPI:
             if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
                 return
 
-        # 记录消息内容和ID（记录完整内容，包含被回复的消息）
-        message_id = data.get('message_id')
-        if message_id and content:
-            self.db.cache_message(str(message_id), user_id, None, content)
+        # 记录消息内容和ID（记录完整内容，包含被回复的消息ID和内容；图片用占位符）
+        cache_content = display_content if display_content else "[空消息]"
+        if message_id:
+            self.db.cache_message(str(message_id), user_id, None, cache_content)
+            # 缓存图片base64（按文件名唯一）
+            for img_src, img_name in zip(image_urls, image_names):
+                img_b64 = tl.fetch_image_base64(img_src)
+                if img_b64:
+                    self.db.cache_image(img_name or '', img_b64)
         
         # 内容过滤检查（跳过命令）
         # 只检测当前消息的内容，不包括被回复的消息内容
-        # current_content 只包含当前消息内容，不包含被回复的消息内容
         if not tl.is_management_command(current_content):
             filter_result = self.content_filter.filter_content(
                 user_id, current_content, None
@@ -389,10 +411,10 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "消息包含敏感内容，已被过滤喵~", None)
                     return
         
-        # 图片违禁检测（只检测当前消息的图片，不包括被回复消息中的图片）
+        # 图片违禁检测
         # extract_image_files_from_message 只从消息段中提取图片
         # 回复消息中的图片不会出现在消息段中，所以这里只会提取当前消息的图片
-        image_files = self.extract_image_files_from_message(data)
+        image_files = tl.extract_image_files_from_message(data)
         for image_file in image_files:
             if image_file:
                 # 检查是否为违禁图
@@ -463,12 +485,12 @@ class WebSocketAPI:
             # 添加助手回复到会话
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
             
-            # 发送回复（统一封装）
+            # 发送回复
             await self.send_reply(user_id, reply_content, None, add_sticker=True)
             
         except Exception as e:
             logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
-            # 发送错误回复（统一封装）
+            # 发送错误回复
             await self.send_reply(user_id, "抱歉，我现在有点忙，请稍后再试喵~", None)
     async def handle_group_message(self,data):
         # 使用新的触发词配置系统
@@ -484,6 +506,7 @@ class WebSocketAPI:
         self_id = data.get('self_id')
         content = ''
         image_urls = []
+        image_names = []
         message_segments = data.get('message', [])
         replied_message_id = None
         replied_message_content = None
@@ -493,15 +516,26 @@ class WebSocketAPI:
             if seg.get('type') == 'text':
                 content += seg.get('data', {}).get('text', '')
             elif seg.get('type') == 'image':
-                image_urls.append(seg.get('data', {}).get('url', ''))
+                img_data = seg.get('data', {})
+                # 必须存在 file 字段，否则报错并跳过
+                img_file = img_data.get('file', '')
+                if not img_file:
+                    logger.warning("图片消息缺少 file 字段，已跳过该图片")
+                    continue
+                # 使用 url 字段获取 base64，file 字段作为文件名
+                img_url = img_data.get('url', '')
+                if img_url:
+                    image_urls.append(img_url)
+                    image_names.append(img_file)
+                else:
+                    logger.warning(f"图片消息缺少 url 字段，无法获取 base64: {img_file}")
             elif seg.get('type') == 'reply':
                 # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
                 if replied_message_id:
                     rep_text, rep_imgs = tl.get_original_message_content(str(replied_message_id))
                     replied_message_content = rep_text
-                    if rep_imgs:
-                        image_urls.extend([u for u in rep_imgs if u])
+                    # 回复消息中的图片不计入当前消息的图片列表，避免日志误报 [图片]
                     if replied_message_content:
                         logger.debug(f"[群聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
             elif seg.get('type') == 'at':
@@ -535,13 +569,19 @@ class WebSocketAPI:
         nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
         group_id = data.get('group_id')
         group_name = data.get('group_name', '')
-        # 构建显示内容，如果有图片则添加占位符
+        # 获取消息ID
+        message_id = data.get('message_id')
+        # 构建显示内容，如果有图片则添加占位符与文件名
         display_content = content
         if image_urls:
-            display_content += " [图片]"
+            name_part = f" ({', '.join(image_names)})" if image_names else ""
+            display_content += f" [图片{name_part}]"
         if replied_message_id:
             display_content = f"[回复:{replied_message_id}] {display_content}"
-        logger.info(f"[群聊]{group_name}({group_id}) {nickname}: {display_content}")
+        # 在日志中记录：群聊ID置于 [群聊:xxx]，消息ID置于其后并置于中括号
+        group_tag = f"[群聊:{group_id}]" if group_id else "[群聊]"
+        msg_tag = f"[消息:{message_id}]" if message_id else ""
+        logger.info(f"{group_tag}{msg_tag} {group_name} {nickname}: {display_content}")
         
         # 自我禁言：除了解禁命令外全部忽略
         if getattr(self, 'self_muted', False):
@@ -550,15 +590,20 @@ class WebSocketAPI:
             if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
                 return
 
-        # 缓存消息内容到数据库（记录完整内容，包含被回复的消息）
-        message_id = data.get('message_id')
+        # 缓存消息内容到数据库（记录完整内容，包含被回复的消息；图片用占位符）
+        cache_content = display_content if display_content else "[空消息]"
         if message_id:
             self.db.cache_message(
                 str(message_id),
                 str(sender.get('user_id')),
                 str(group_id),
-                content
+                cache_content
             )
+            # 缓存图片base64（按文件名唯一）
+            for img_src, img_name in zip(image_urls, image_names):
+                img_b64 = tl.fetch_image_base64(img_src)
+                if img_b64:
+                    self.db.cache_image(img_name or '', img_b64)
         
         # 检查是否为管理员群聊，只有管理员群聊才进行内容过滤
         is_admin_group = self.session_manager.db.is_admin_group(group_id)
@@ -594,7 +639,7 @@ class WebSocketAPI:
             # 图片违禁检测（仅管理员群聊，只检测当前消息的图片，不包括被回复消息中的图片）
             # extract_image_files_from_message 只从消息段中提取图片
             # 回复消息中的图片不会出现在消息段中，所以这里只会提取当前消息的图片
-            image_files = self.extract_image_files_from_message(data)
+            image_files = tl.extract_image_files_from_message(data)
             for image_file in image_files:
                 if image_file:
                     # 检查是否为违禁图
@@ -804,22 +849,10 @@ class WebSocketAPI:
         Returns:
             str: 权限不足的提示信息
         """
-        permission_messages = {
-            'master': '❌ 权限不足，此操作需要主人权限\n💡 使用 /help permission 查看权限说明',
-            'admin': '❌ 权限不足，此操作需要管理员或主人权限\n💡 使用 /help permission 查看权限说明',
-            'word': '❌ 权限不足，此操作需要管理员或主人权限\n💡 违禁词管理功能仅管理员和主人可用',
-            'ban': '❌ 权限不足，此操作需要管理员或主人权限\n💡 禁言管理功能仅管理员和主人可用',
-            'blacklist': '❌ 权限不足，此操作需要管理员或主人权限\n💡 黑名单管理功能仅管理员和主人可用',
-            'banned': '❌ 权限不足，此操作需要管理员或主人权限\n💡 违禁图片管理功能仅管理员和主人可用'
-        }
-        
-        # 根据权限类型返回相应的提示信息
         if permission == 'master':
-            return permission_messages['master']
-        elif permission in ['admin', 'word', 'ban', 'blacklist', 'banned']:
-            return permission_messages.get(permission, permission_messages['admin'])
+            return '❌ 权限不足，此操作需要主人权限\n💡 使用 /help permission 查看权限说明'
         else:
-            return permission_messages['admin']
+            return '❌ 权限不足，此操作需要管理员或主人权限\n💡 使用 /help permission 查看权限说明'
     
     def check_function_blacklist(self, user_id: str, group_id: str = None) -> bool:
         """
@@ -887,7 +920,7 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
 
             elif cmd == '/cleanup':
-                # 清理命令统一入口（仅保留 logs）
+                # 清理命令统一入口
                 if len(parts) < 2:
                     await self.send_reply(user_id, "用法：/cleanup logs [天数]\n示例：/cleanup logs 30", group_id)
                     return
@@ -1009,7 +1042,7 @@ class WebSocketAPI:
                     logger.error(f"群聊搜索失败: {e}", exc_info=True)
                     await self.send_reply(user_id, "❌ 搜索失败，请稍后再试喵~", group_id)
 
-            elif cmd in ['/summary', '/总结']:
+            elif cmd == '/summary':
                 # 群聊总结功能（命令触发）
                 try:
                     target_group_id = group_id
@@ -1041,7 +1074,7 @@ class WebSocketAPI:
                     logger.error(f"总结命令失败: {e}", exc_info=True)
                     await self.send_reply(user_id, "❌ 总结失败，请稍后再试喵~", group_id)
             
-            elif cmd in ['/donate', '/打赏']:
+            elif cmd == '/donate':
                 # 使用本地图片文件发送打赏二维码，并附加感谢文本
                 # 获取图片文件的绝对路径
                 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1098,14 +1131,14 @@ class WebSocketAPI:
             # 黑名单管理命令
             elif cmd == '/blacklist':
                 if not self.check_permission(user_id, 'blacklist'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('blacklist'), group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
                     return
                 await self.handle_blacklist_command(user_id, parts, group_id, data)
                 
             # 违禁词管理命令
             elif cmd == '/word':
                 if not self.check_permission(user_id, 'word'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('word'), group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
                     return
                 await self.handle_word_command(user_id, parts, group_id)
                 
@@ -1134,43 +1167,69 @@ class WebSocketAPI:
 
                 await self.send_reply(user_id, violation_text, group_id)
                 
-            # 撤回记录查询
-            elif cmd == '/recalls':
-                target_user = parts[1] if len(parts) > 1 else None
-                target_group = parts[2] if len(parts) > 2 else group_id
-                recalls = self.db.get_recall_records(target_user, target_group, 20)
-                
-                if recalls:
-                    recall_text = f"📋 撤回记录（群组: {target_group or '私聊'}）：\n"
-                    for i, r in enumerate(recalls[:10], 1):
-                        recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
-                        recall_text += f"   内容: {r['content']}\n"
-                        recall_text += f"   时间: {r['created_at']}\n\n"
-                else:
-                    recall_text = "没有找到撤回记录喵~"
-                
-                await self.send_reply(user_id, recall_text, group_id)
-                
-            # 通过消息ID查询撤回内容
+            # 撤回记录查询（统一 /recall 和 /recalls）
             elif cmd == '/recall':
+                # 如果没有参数，查询撤回记录列表
                 if len(parts) < 2:
-                    await self.send_reply(user_id, "使用方法：/recall <消息ID>", group_id)
-                    return
-                
-                message_id = parts[1]
-                recall_info = self.session_manager.db.get_recall_by_message_id(message_id)
-                
-                if recall_info:
-                    recall_text = f"📋 撤回消息详情：\n"
-                    recall_text += f"消息ID: {message_id}\n"
-                    recall_text += f"用户ID: {recall_info['user_id']}\n"
-                    recall_text += f"群组ID: {recall_info['group_id'] or '私聊'}\n"
-                    recall_text += f"撤回时间: {recall_info['created_at']}\n"
-                    recall_text += f"原始内容: {recall_info['content']}"
+                    target_user = None
+                    target_group = group_id
+                    recalls = self.db.get_recall_records(target_user, target_group, 20)
+                    
+                    if recalls:
+                        recall_text = f"📋 撤回记录（群组: {target_group or '私聊'}）：\n"
+                        for i, r in enumerate(recalls[:10], 1):
+                            recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
+                            recall_text += f"   内容: {r['content']}\n"
+                            recall_text += f"   时间: {r['created_at']}\n\n"
+                    else:
+                        recall_text = "没有找到撤回记录喵~"
+                    
+                    await self.send_reply(user_id, recall_text, group_id)
                 else:
-                    recall_text = f"未找到消息ID {message_id} 的撤回记录喵~"
-                
-                await self.send_reply(user_id, recall_text, group_id)
+                    action = parts[1].lower()
+                    
+                    if action == 'msg' or action == 'message':
+                        # /recall msg <消息ID> - 通过消息ID查询撤回内容
+                        if len(parts) < 3:
+                            await self.send_reply(user_id, "使用方法：/recall msg <消息ID>", group_id)
+                            return
+                        
+                        message_id = parts[2]
+                        recall_info = self.session_manager.db.get_recall_by_message_id(message_id)
+                        
+                        if recall_info:
+                            recall_text = f"📋 撤回消息详情：\n"
+                            recall_text += f"消息ID: {message_id}\n"
+                            recall_text += f"用户ID: {recall_info['user_id']}\n"
+                            recall_text += f"群组ID: {recall_info['group_id'] or '私聊'}\n"
+                            recall_text += f"撤回时间: {recall_info['created_at']}\n"
+                            recall_text += f"原始内容: {recall_info['content']}"
+                        else:
+                            recall_text = f"未找到消息ID {message_id} 的撤回记录喵~"
+                        
+                        await self.send_reply(user_id, recall_text, group_id)
+                    elif action == 'user':
+                        # /recall user <用户ID> - 查询指定用户的撤回记录
+                        if len(parts) < 3:
+                            await self.send_reply(user_id, "使用方法：/recall user <用户ID>", group_id)
+                            return
+                        
+                        target_user = parts[2]
+                        target_group = group_id  # 只查询当前群
+                        recalls = self.db.get_recall_records(target_user, target_group, 20)
+                        
+                        if recalls:
+                            recall_text = f"📋 撤回记录（用户: {target_user}, 群组: {target_group or '私聊'}）：\n"
+                            for i, r in enumerate(recalls[:10], 1):
+                                recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
+                                recall_text += f"   内容: {r['content']}\n"
+                                recall_text += f"   时间: {r['created_at']}\n\n"
+                        else:
+                            recall_text = "没有找到撤回记录喵~"
+                        
+                        await self.send_reply(user_id, recall_text, group_id)
+                    else:
+                        await self.send_reply(user_id, "使用方法：/recall [msg <消息ID>|user <用户ID>]", group_id)
                 
             # 过滤统计
             elif cmd == '/filter':
@@ -1210,7 +1269,7 @@ class WebSocketAPI:
             # 违禁图片管理命令（管理员或主人）
             elif cmd == '/banned':
                 if not self.check_permission(user_id, 'banned'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('banned'), group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
                     return
                 await self.handle_banned_image_command(user_id, parts, group_id, data)
                 
@@ -1229,14 +1288,14 @@ class WebSocketAPI:
                     target_token = parts[1]
                     is_self_mute = (target_token.lower() == 'me') or (target_token == str(user_id))
                 if not is_self_mute and not self.check_permission(user_id, 'ban'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('ban'), group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
                     return
                 await self.handle_mute_command(user_id, parts, group_id, data)
             
             # 解除禁言命令
             elif cmd == '/unmute':
                 if not self.check_permission(user_id, 'ban'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('ban'), group_id)
+                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
                     return
                 await self.handle_unmute_command(user_id, parts, group_id, data)
             
@@ -1258,12 +1317,34 @@ class WebSocketAPI:
             elif cmd == '/gift':
                 await self.handle_gift_command(user_id, parts, group_id)
             
-            # 拉取日志命令（仅主人）
-            elif cmd == '/pull' and len(parts) > 1 and parts[1].lower() == 'logs':
+            # 拉取命令（仅主人）
+            elif cmd == '/pull' and len(parts) > 1:
                 if not self.check_permission(user_id, 'master'):
                     await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
-                await self.handle_pull_logs_command(user_id, group_id)
+                
+                sub_cmd = parts[1].lower()
+                
+                if sub_cmd == 'logs':
+                    # 解析日期参数（可选）：/pull logs [YYYY-MM-DD]
+                    date_param = parts[2] if len(parts) > 2 else None
+                    await self.handle_pull_logs_command(user_id, date_param, group_id)
+                elif sub_cmd == 'message':
+                    # 解析消息ID参数：/pull message [消息ID]
+                    if len(parts) < 3:
+                        await self.send_reply(user_id, "❌ 请提供消息ID，格式：/pull message [消息ID]", group_id)
+                        return
+                    message_id = parts[2]
+                    await self.handle_pull_message_command(user_id, message_id, group_id)
+                elif sub_cmd == 'image':
+                    # 解析文件名参数：/pull image [文件名]
+                    if len(parts) < 3:
+                        await self.send_reply(user_id, "❌ 请提供文件名，格式：/pull image [文件名]", group_id)
+                        return
+                    file_name = parts[2]
+                    await self.handle_pull_image_command(user_id, file_name, group_id)
+                else:
+                    await self.send_reply(user_id, "❌ 未知的子命令，使用 /pull logs /pull message 或 /pull image", group_id)
             
             else:
                 await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
@@ -1272,31 +1353,6 @@ class WebSocketAPI:
             logger.error(f"处理会话命令时出错: {e}", exc_info=True)
             await self.send_reply(user_id, "命令处理出错，请稍后再试喵~", group_id)
     
-    def extract_image_files_from_message(self, data: dict) -> List[str]:
-        """
-        从消息数据中提取图片文件名
-        注意：此方法只从消息段中提取图片，回复消息中的图片不会出现在消息段中
-        因此，此方法只会提取当前消息的图片，不会包括被回复消息中的图片
-        
-        Args:
-            data: 消息数据
-        
-        Returns:
-            图片文件名列表（只包括当前消息的图片）
-        """
-        image_files = []
-        try:
-            message_segments = data.get('message', [])
-            for seg in message_segments:
-                if seg.get('type') == 'image':
-                    # 从data.file获取文件名
-                    image_file = seg.get('data', {}).get('file', '')
-                    if image_file:
-                        image_files.append(image_file)
-        except Exception as e:
-            logger.error(f"提取图片文件名失败: {e}", exc_info=True)
-        return image_files
-   
     
     async def delete_message(self, message_id: int):
         """撤回消息"""
@@ -2177,7 +2233,9 @@ class WebSocketAPI:
 /admin - 管理员群管理
 /manager - 管理员用户管理
 /friend - 好友请求审批
-/pull logs - 拉取日志文件
+/pull logs [日期] - 拉取日志文件（日期格式：YYYY-MM-DD，不指定则拉取所有）
+/pull message [消息ID] - 拉取指定消息ID的详细信息（仅主人）
+/pull image [文件名] - 根据文件名获取并还原图片（仅主人）
 /cleanup logs [天数] - 清理旧日志内容（默认30天）
 /sessions clear all - 清除所有会话"""
             
@@ -2239,7 +2297,7 @@ class WebSocketAPI:
                 help_text = """📊 数据查询：
 
 /violations [用户ID] - 违规记录
-/recalls [用户ID] [群号] - 撤回记录
+/recall [msg <消息ID>|user <用户ID>] - 撤回记录（无参数查询列表，msg查询详情，user查询用户记录）
 /filter stats - 过滤统计
 /summary [群号] [条数] - 总结消息
 /gsearch <关键词> [群号] [条数] - 搜索消息"""
@@ -2297,10 +2355,7 @@ class WebSocketAPI:
 
 /group mode <统一/独立> - 切换会话模式
 /group status - 查看状态
-/group clear - 清除会话
-/group card - 查看群名片
-/group card update - 更新群名片
-/group card init - 初始化所有群名片"""
+/group clear - 清除会话"""
                 
             elif category == 'banned':
                 help_text = """🚫 违禁图片管理：
@@ -2378,7 +2433,7 @@ class WebSocketAPI:
 /sessions /sessions clear /sessions new /stats
 
 ⚡ 内容过滤（管理员）：
-/blacklist /word /violations /recalls /filter stats
+/blacklist /word /violations /recall /filter stats
 
 🤖 AI相关（主人）：
 /persona /trigger /replymode /voices /botmute
@@ -2409,7 +2464,7 @@ class WebSocketAPI:
 /sessions /sessions clear /sessions new /stats
 
 ⚡ 内容过滤：
-/blacklist /word /violations /recalls /filter stats
+/blacklist /word /violations /recall /filter stats
 
 🔇 禁言管理：
 /mute /unmute
@@ -2578,7 +2633,7 @@ class WebSocketAPI:
     async def handle_group_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理群聊统一会话管理命令"""
         if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/group mode/status/clear/card", group_id)
+            await self.send_reply(user_id, "使用方法：/group mode/status/clear", group_id)
             return
         
         action = parts[1].lower()
@@ -2624,40 +2679,6 @@ class WebSocketAPI:
                     await self.send_reply(user_id, f"清除群聊会话失败：{e}", group_id)
             else:
                 await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
-                
-        elif action == 'card':
-            if group_id:
-                # 显示当前群的群名片信息
-                current_card = self.get_bot_card(group_id)
-                card_info = f"""📇 群名片信息：
-当前群：{group_id}
-机器人群名片：{current_card}
-存储的群名片：{len(self.bot_cards)} 个群
-
-可用命令：
-/group card update  - 更新当前群的群名片
-/group card init    - 重新初始化所有群名片"""
-                await self.send_reply(user_id, card_info, group_id)
-            else:
-                await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
-                
-        elif action == 'card' and len(parts) > 2 and parts[2] == 'update':
-            if group_id:
-                # 更新当前群的群名片
-                self.update_bot_card(group_id)
-                current_card = self.get_bot_card(group_id)
-                await self.send_reply(user_id, f"已更新群 {group_id} 的机器人群名片: {current_card}", group_id)
-            else:
-                await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
-                
-        elif action == 'card' and len(parts) > 2 and parts[2] == 'init':
-            # 重新初始化所有群名片
-            await self.send_reply(user_id, "正在重新初始化所有群名片，请稍候...", group_id)
-            try:
-                self._initialize_all_group_cards()
-                await self.send_reply(user_id, f"✅ 群名片重新初始化完成，共加载 {len(self.bot_cards)} 个群", group_id)
-            except Exception as e:
-                await self.send_reply(user_id, f"❌ 群名片初始化失败: {e}", group_id)
                 
         else:
             await self.send_reply(user_id, "未知操作，使用 mode/status/clear/card", group_id)
@@ -2774,7 +2795,7 @@ class WebSocketAPI:
         """处理从消息中提取图片并添加为违禁图片（有消息数据版本）"""
         try:
             # 从消息数据中提取图片文件名
-            image_files = self.extract_image_files_from_message(data)
+            image_files = tl.extract_image_files_from_message(data)
             
             if not image_files:
                 await self.send_reply(user_id, "❌ 未找到图片文件", group_id)
@@ -3809,8 +3830,18 @@ class WebSocketAPI:
             logger.error(f"处理领取礼包命令时出错: {e}", exc_info=True)
             await self.send_reply(user_id, "❌ 处理命令时出错，请稍后再试", group_id)
     
-    async def handle_pull_logs_command(self, user_id: str, group_id: str = None):
-        """处理拉取日志命令（仅主人可用）"""
+    async def handle_pull_logs_command(self, user_id: str, date_param: str = None, group_id: str = None):
+        """处理拉取日志命令（仅主人可用）
+        
+        Args:
+            user_id: 用户ID
+            date_param: 日期参数（格式：YYYY-MM-DD），如果指定日期，则只拉取对应日期的日志，不指定则拉取所有日志
+            group_id: 群组ID（可选）
+        """
+        import zipfile
+        import tempfile
+        import shutil
+        
         try:
             # 获取项目根目录（src的父目录）
             current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -3822,47 +3853,211 @@ class WebSocketAPI:
                 await self.send_reply(user_id, "❌ logs目录不存在", group_id)
                 return
             
-            # 获取所有日志文件
+            # 解析日期参数
+            target_date = None
+            if date_param:
+                try:
+                    # 验证日期格式
+                    target_date = datetime.strptime(date_param, '%Y-%m-%d').date()
+                except ValueError:
+                    await self.send_reply(user_id, f"❌ 日期格式错误，请使用 YYYY-MM-DD 格式（例如：2025-01-21）", group_id)
+                    return
+            
+            # 获取所有日志文件并筛选
             log_files = []
             for filename in os.listdir(logs_dir):
                 file_path = os.path.join(logs_dir, filename)
-                if os.path.isfile(file_path):
+                if not os.path.isfile(file_path):
+                    continue
+                
+                # error.log 始终包含
+                if filename == 'error.log':
+                    log_files.append((filename, file_path))
+                    continue
+                
+                # 如果指定了日期，只包含对应日期的日志文件
+                if target_date:
+                    # 检查是否是目标日期的日志文件（all-YYYY-MM-DD.log）
+                    if filename.startswith('all-') and filename.endswith('.log'):
+                        try:
+                            # 提取日期部分：all-YYYY-MM-DD.log
+                            date_str = filename[4:-4]  # 去掉 'all-' 和 '.log'
+                            file_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+                            if file_date == target_date:
+                                log_files.append((filename, file_path))
+                        except ValueError:
+                            # 无法解析日期，跳过
+                            pass
+                else:
+                    # 不指定日期：包含所有日志文件
                     log_files.append((filename, file_path))
             
             if not log_files:
-                await self.send_reply(user_id, "📋 logs目录下没有文件", group_id)
+                date_hint = f"（日期：{date_param}）" if date_param else ""
+                await self.send_reply(user_id, f"📋 logs目录下没有符合条件的日志文件{date_hint}", group_id)
                 return
             
             # 发送开始提示
-            await self.send_reply(user_id, f"📤 开始发送日志文件，共 {len(log_files)} 个文件...", group_id)
+            date_info = f"（日期：{date_param}）" if date_param else ""
+            await self.send_reply(user_id, f"📦 开始压缩日志文件，共 {len(log_files)} 个文件{date_info}...", group_id)
             
-            # 逐个发送文件到主人账号
-            success_count = 0
-            fail_count = 0
-            for filename, file_path in log_files:
-                try:
-                    result = http_api.send_private_file(self.master_user_id, file_path, filename)
-                    if result.get('status') == 'ok' or result.get('ret') == 0:
-                        success_count += 1
-                        logger.info(f"成功发送日志文件到主人: {filename}")
-                    else:
-                        fail_count += 1
-                        error_msg = result.get('message', result.get('msg', '未知错误'))
-                        logger.warning(f"发送日志文件失败: {filename}, 错误: {error_msg}")
-                except Exception as e:
-                    fail_count += 1
-                    logger.error(f"发送日志文件异常: {filename}, 错误: {e}", exc_info=True)
+            # 创建临时压缩文件
+            temp_dir = tempfile.gettempdir()
+            zip_filename = f"logs_{date_param if date_param else 'all'}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+            zip_path = os.path.join(temp_dir, zip_filename)
+            
+            try:
+                # 创建ZIP压缩包（兼容Windows和Ubuntu）
+                with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+                    for filename, file_path in log_files:
+                        try:
+                            # 将文件添加到压缩包，保持相对路径结构
+                            zipf.write(file_path, filename)
+                        except Exception as e:
+                            logger.warning(f"添加文件到压缩包失败: {filename}, 错误: {e}")
                 
-                # 避免发送过快，添加短暂延迟
-                await asyncio.sleep(0.5)
-            
-            # 发送完成提示
-            summary = f"✅ 日志文件发送完成\n成功: {success_count} 个\n失败: {fail_count} 个"
-            await self.send_reply(user_id, summary, group_id)
+                # 检查压缩包大小（最大50MB）
+                zip_size = os.path.getsize(zip_path)
+                max_size = 50 * 1024 * 1024  # 50MB
+                if zip_size > max_size:
+                    await self.send_reply(user_id, f"❌ 压缩包过大（{zip_size / 1024 / 1024:.2f}MB），超过50MB限制，请使用日期参数分批拉取", group_id)
+                    os.remove(zip_path)
+                    return
+                
+                # 发送压缩包
+                await self.send_reply(user_id, f"📤 正在发送压缩包（{zip_size / 1024 / 1024:.2f}MB）...", group_id)
+                result = http_api.send_private_file(self.master_user_id, zip_path, zip_filename)
+                
+                if result.get('status') == 'ok' or result.get('ret') == 0:
+                    await self.send_reply(user_id, f"✅ 日志压缩包发送成功\n文件名: {zip_filename}\n包含文件: {len(log_files)} 个", group_id)
+                    logger.info(f"成功发送日志压缩包到主人: {zip_filename} ({len(log_files)} 个文件)")
+                else:
+                    error_msg = result.get('message', result.get('msg', '未知错误'))
+                    await self.send_reply(user_id, f"❌ 发送日志压缩包失败: {error_msg}", group_id)
+                    logger.warning(f"发送日志压缩包失败: {zip_filename}, 错误: {error_msg}")
+                
+            finally:
+                # 清理临时压缩文件
+                try:
+                    if os.path.exists(zip_path):
+                        os.remove(zip_path)
+                except Exception as e:
+                    logger.warning(f"清理临时压缩文件失败: {zip_path}, 错误: {e}")
             
         except Exception as e:
             logger.error(f"拉取日志命令处理失败: {e}", exc_info=True)
             await self.send_reply(user_id, f"❌ 拉取日志失败: {str(e)}", group_id)
+    
+    async def handle_pull_message_command(self, user_id: str, message_id: str, group_id: str = None):
+        """处理拉取消息命令（仅主人可用）
+        
+        Args:
+            user_id: 用户ID
+            message_id: 消息ID
+            group_id: 群组ID（可选）
+        """
+        import tools as tl
+        
+        try:
+            # 验证消息ID格式（应该是数字）
+            try:
+                int(message_id)
+            except ValueError:
+                await self.send_reply(user_id, f"❌ 消息ID格式错误，应为数字", group_id)
+                return
+            
+            # 调用HTTP API获取消息
+            await self.send_reply(user_id, f"📤 正在获取消息ID: {message_id}...", group_id)
+            result = http_api.get_msg(int(message_id))
+            
+            if result.get('status') == 'ok' or result.get('ret') == 0:
+                # 获取消息数据
+                data = result.get('data', {})
+                if data:
+                    # 获取发送者信息
+                    sender = data.get('sender', {})
+                    sender_id = sender.get('user_id', '')
+                    sender_name = sender.get('nickname') or sender.get('card') or str(sender_id)
+                    
+                    # 获取原始消息内容
+                    message_value = data.get('message', '')
+                    
+                    # 构建消息段列表
+                    segments = []
+                    
+                    # 添加发送者信息文本
+                    sender_info = f"发送者: {sender_name} ({sender_id})\n"
+                    segments.append({
+                        "type": "text",
+                        "data": {"text": sender_info}
+                    })
+                    
+                    # 如果消息是段数组格式，直接使用原始段
+                    if isinstance(message_value, list):
+                        # 直接使用原始消息段
+                        segments.extend(message_value)
+                    else:
+                        # 如果是字符串，解析后构建段
+                        text_content, image_urls = tl.parse_message_segments(message_value)
+                        if text_content:
+                            segments.append({
+                                "type": "text",
+                                "data": {"text": text_content}
+                            })
+                        # 添加图片（如果有）
+                        for img_url in image_urls:
+                            segments.append({
+                                "type": "image",
+                                "data": {"file": img_url, "summary": "[图片]"}
+                            })
+                    
+                    # 发送消息
+                    await self.send_reply(user_id, group_id=group_id, segments=segments)
+                    logger.info(f"成功获取消息ID {message_id} 的详情")
+                else:
+                    await self.send_reply(user_id, f"❌ 未找到消息ID: {message_id} 的数据", group_id)
+            else:
+                error_msg = result.get('message', result.get('msg', '未知错误'))
+                await self.send_reply(user_id, f"❌ 获取消息失败: {error_msg}", group_id)
+                logger.warning(f"获取消息ID {message_id} 失败: {error_msg}")
+            
+        except Exception as e:
+            logger.error(f"拉取消息命令处理失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 拉取消息失败: {str(e)}", group_id)
+    
+    async def handle_pull_image_command(self, user_id: str, file_name: str, group_id: str = None):
+        """处理拉取图片命令（仅主人可用）
+        
+        Args:
+            user_id: 用户ID
+            file_name: 图片文件名
+            group_id: 群组ID（可选）
+        """
+        try:
+            # 从数据库获取图片的 base64
+            await self.send_reply(user_id, f"📤 正在获取图片: {file_name}...", group_id)
+            image_base64 = self.db.get_cached_image_by_name(file_name)
+            
+            if not image_base64:
+                await self.send_reply(user_id, f"❌ 未找到文件名为 {file_name} 的图片缓存", group_id)
+                return
+            
+            # 构建图片消息段（使用 base64:// 格式）
+            segments = [{
+                "type": "image",
+                "data": {
+                    "file": f"base64://{image_base64}",
+                    "summary": f"[图片: {file_name}]"
+                }
+            }]
+            
+            # 发送图片
+            await self.send_reply(user_id, group_id=group_id, segments=segments)
+            logger.info(f"成功发送缓存的图片: {file_name}")
+            
+        except Exception as e:
+            logger.error(f"拉取图片命令处理失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 拉取图片失败: {str(e)}", group_id)
     
     async def handle_cleanup_session_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理清理会话命令（通过 /sessions clear 调用）"""

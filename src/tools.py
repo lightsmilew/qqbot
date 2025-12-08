@@ -1,7 +1,8 @@
 import re
-from typing import List, Tuple, Optional
 import sys
 import os
+import base64
+from typing import List, Tuple, Optional
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 def extract_group_messages_for_summary(history_response):
@@ -60,6 +61,39 @@ def parse_message_segments(message_value) -> Tuple[str, List[str]]:
     except Exception:
         return '', []
 
+
+
+
+def fetch_image_base64(image_src: str) -> Optional[str]:
+    """根据 url/file/base64:// 获取图片的 base64 编码"""
+    if not image_src:
+        return None
+    try:
+        # 已经是base64
+        if image_src.startswith('base64://'):
+            return image_src[len('base64://'):]
+        # file 本地
+        if image_src.startswith('file://'):
+            file_path = image_src[len('file://'):]
+            if os.path.exists(file_path):
+                with open(file_path, 'rb') as f:
+                    return base64.b64encode(f.read()).decode('ascii')
+            return None
+        # http/https 下载
+        if image_src.startswith('http://') or image_src.startswith('https://'):
+            import requests
+            resp = requests.get(image_src, timeout=10)
+            if resp.status_code == 200:
+                return base64.b64encode(resp.content).decode('ascii')
+            return None
+        # 其他情况直接尝试当作路径
+        if os.path.exists(image_src):
+            with open(image_src, 'rb') as f:
+                return base64.b64encode(f.read()).decode('ascii')
+    except Exception:
+        return None
+    return None
+
 def extract_at_users_from_message(data: dict, self_id: str = None) -> List[str]:
     """从消息数据中提取被@的用户ID列表（不包括机器人自己）
     
@@ -108,8 +142,8 @@ def is_management_command(content: str) -> bool:
     
     # 管理命令列表
     management_commands = [
-        '/help', '/clear', '/sessions', '/stats', '/new', '/voices', '/replymode',
-        '/blacklist', '/word', '/violations', '/recalls', '/filter', 
+        '/help',  '/sessions', '/stats',  '/voices', '/replymode',
+        '/blacklist', '/word', '/violations', '/recall', '/filter', 
         '/persona', '/trigger', '/group', '/banned', '/admin', '/mute', '/unmute', '/manager'
     ]
     
@@ -180,6 +214,32 @@ def extract_card_from_comment(comment: str) -> str:
     
     # 如果没有匹配到，返回原comment（去除首尾空白）
     return comment
+
+def extract_image_files_from_message(data: dict) -> List[str]:
+    """
+    从消息数据中提取图片文件名
+    注意：此方法只从消息段中提取图片，回复消息中的图片不会出现在消息段中
+    因此，此方法只会提取当前消息的图片，不会包括被回复消息中的图片
+    
+    Args:
+        data: 消息数据
+    
+    Returns:
+        图片文件名列表（只包括当前消息的图片）
+    """
+    image_files = []
+    try:
+        message_segments = data.get('message', [])
+        for seg in message_segments:
+            if seg.get('type') == 'image':
+                # 从data.file获取文件名
+                image_file = seg.get('data', {}).get('file', '')
+                if image_file:
+                    image_files.append(image_file)
+    except Exception as e:
+        # 不导入logger，避免循环依赖，使用print或静默处理
+        pass
+    return image_files
 
 def get_original_message_content(message_id: str) -> Tuple[Optional[str], List[str]]:
     """调用 HTTP 接口获取原始消息并格式化返回 (text, image_urls)。

@@ -27,66 +27,79 @@ class CSTFormatter(Formatter):
 
 
 class PreserveMainLogHandler(TimedRotatingFileHandler):
-    """自定义的按日期轮转处理器，轮转时保留主日志文件（all.log），只复制当天的日志到新文件"""
+    """自定义的按日期轮转处理器，平时写入当前日期的日志文件，轮转时将日志追加到总日志文件"""
+    
+    def __init__(self, main_log_path, when='midnight', interval=1, backupCount=0, encoding=None, delay=False, utc=False):
+        """
+        初始化处理器
+        
+        Args:
+            main_log_path: 总日志文件路径（all.log），用于轮转时追加
+            when: 轮转时间（默认：midnight）
+            interval: 轮转间隔（默认：1天）
+            backupCount: 保留的日期日志文件数量（默认：0，不删除）
+            encoding: 文件编码（默认：None，使用系统默认）
+            delay: 是否延迟打开文件（默认：False）
+            utc: 是否使用UTC时间（默认：False，使用本地时间）
+        """
+        # 计算当前日期的日志文件路径
+        current_date = time.strftime('%Y-%m-%d', time.localtime())
+        log_dir = os.path.dirname(main_log_path)
+        base_name = os.path.splitext(os.path.basename(main_log_path))[0]  # 去掉路径和扩展名，得到 'all'
+        current_date_log_path = os.path.join(log_dir, f'{base_name}-{current_date}.log')
+        
+        # 保存总日志文件路径，用于轮转时追加
+        self.main_log_path = main_log_path
+        
+        # 使用当前日期的日志文件路径初始化父类
+        super().__init__(current_date_log_path, when=when, interval=interval, backupCount=backupCount, 
+                        encoding=encoding, delay=delay, utc=utc)
     
     def doRollover(self):
         """
-        执行轮转：从 all.log 中提取当天的日志，写入新文件，但保留主日志文件继续追加
+        执行轮转：将昨天的日期日志文件内容追加到总日志文件（all.log），然后创建新的日期日志文件
         """
         if self.stream:
             self.stream.close()
             self.stream = None
         
-        # 获取当前日期字符串（昨天的日期，因为轮转发生在午夜，此时是新的一天）
-        # 轮转时应该保存的是昨天的日志
-        current_time = time.localtime()
-        # 计算昨天的日期
-        yesterday_time = time.localtime(time.mktime(current_time) - 86400)  # 减去一天（秒数）
-        date_str = time.strftime('%Y-%m-%d', yesterday_time)
+        # 保存昨天的日志文件路径（轮转时 baseFilename 还是昨天的日期）
+        yesterday_log_path = self.baseFilename
         
-        # 构建新文件名：all-YYYY-MM-DD.log
-        base_name = os.path.splitext(self.baseFilename)[0]  # 去掉 .log
-        new_filename = f'{base_name}-{date_str}.log'
-        
-        # 如果主日志文件存在，提取当天的日志写入新文件
-        if os.path.exists(self.baseFilename):
+        # 如果昨天的日期日志文件存在，将其内容追加到总日志文件（all.log）
+        if os.path.exists(yesterday_log_path):
             try:
-                # 日志日期格式正则: [2025-01-21 11:36:02]
-                date_pattern = re.compile(r'^\[(\d{4}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}\]')
+                # 读取昨天的日志文件内容
+                with open(yesterday_log_path, 'r', encoding=self.encoding or 'utf-8') as f:
+                    yesterday_content = f.read()
                 
-                # 读取 all.log 的所有内容
-                with open(self.baseFilename, 'r', encoding='utf-8') as f:
-                    all_lines = f.readlines()
-                
-                # 找到第一行符合条件的日志（当天的日志）
-                first_today_index = None
-                for i, line in enumerate(all_lines):
-                    match = date_pattern.match(line.strip())
-                    if match:
-                        log_date = match.group(1)
-                        if log_date == date_str:
-                            # 找到第一行当天的日志
-                            first_today_index = i
-                            break
-                
-                # 如果找到当天的日志，从第一行到文件末尾的所有内容都包含进去
-                if first_today_index is not None:
-                    today_lines = all_lines[first_today_index:]
-                    # 写入新文件
-                    with open(new_filename, 'w', encoding='utf-8') as f:
-                        f.writelines(today_lines)
+                # 追加到总日志文件（all.log）
+                if yesterday_content.strip():  # 如果内容不为空
+                    with open(self.main_log_path, 'a', encoding=self.encoding or 'utf-8') as f:
+                        f.write(yesterday_content)
+                        if not yesterday_content.endswith('\n'):
+                            f.write('\n')
             except Exception as e:
                 # 如果处理失败，记录错误但不中断
-                print(f"警告：提取当天日志失败 {self.baseFilename} -> {new_filename}: {e}")
+                print(f"警告：追加日志到总日志文件失败 {yesterday_log_path} -> {self.main_log_path}: {e}")
         
-        # 重新打开主日志文件（追加模式），不清空内容
+        # 计算今天的日期日志文件路径
+        current_time = time.localtime()
+        today_date_str = time.strftime('%Y-%m-%d', current_time)
+        log_dir = os.path.dirname(self.main_log_path)
+        base_name = os.path.splitext(os.path.basename(self.main_log_path))[0]
+        today_log_path = os.path.join(log_dir, f'{base_name}-{today_date_str}.log')
+        
+        # 更新 baseFilename 为今天的日期日志文件路径
+        self.baseFilename = today_log_path
+        
+        # 重新打开今天的日期日志文件（创建新文件）
         self.stream = self._open()
         
         # 清理旧文件（保留 backupCount 个）
         if self.backupCount > 0:
-            # 获取所有按日期轮转的文件
-            log_dir = os.path.dirname(self.baseFilename)
-            base_name_only = os.path.basename(base_name)  # 只获取文件名部分（all）
+            log_dir = os.path.dirname(self.main_log_path)
+            base_name_only = base_name  # 'all'
             
             # 查找所有匹配的文件：all-YYYY-MM-DD.log
             pattern = re.compile(rf'^{re.escape(base_name_only)}-(\d{{4}}-\d{{2}}-\d{{2}})\.log$')
