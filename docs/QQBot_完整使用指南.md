@@ -57,11 +57,11 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 
 #### 基础命令
 ```
-/help                    # 显示帮助信息
-/clear                   # 清除当前会话
-/sessions                # 查看会话列表
-/stats                   # 查看会话统计
-/new                     # 创建新会话
+/help                      # 显示帮助信息
+/sessions                  # 查看会话列表
+/sessions clear            # 清除当前会话
+/sessions clear all        # 清空所有会话（仅主人）
+/stats                     # 查看会话统计
 ```
 
 #### 使用示例
@@ -286,26 +286,16 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 
 ## 📊 数据查询系统
 
-### 违规记录查询
+### 数据/日志/图片拉取与查询
 ```
-/violations [用户ID]
+/pull logs [YYYY-MM-DD]     # 拉取指定日期日志，不填日期拉取全部（仅主人）
+/pull message <消息ID>       # 拉取消息详情（仅主人）
+/pull image <文件名>         # 从缓存按文件名还原图片（仅主人）
+/cleanup logs [天数]         # 清理旧日志内容/文件（仅主人）
+/violations [用户ID]         # 违规记录查询
+/recall msg <消息ID>         # 查看特定消息的撤回详情
+/recall user <用户ID>        # 查看指定用户撤回记录（当前群）
 ```
-**示例：**
-- `/violations` - 查看所有违规记录
-- `/violations 123456789` - 查看特定用户违规记录
-
-### 撤回记录查询
-```
-/recalls [用户ID] [群号]
-/recall <消息ID>              # 查看特定消息的撤回详情
-```
-**示例：**
-- `/recalls` - 查看当前群组的所有撤回记录
-- `/recalls 123456789` - 查看用户123456789的撤回记录
-- `/recalls 123456789 334600759` - 查看用户在特定群组的撤回记录
-- `/recall 1976496318` - 查看特定消息的撤回详情
-
-### 过滤统计
 ## 🛠️ 高级管理命令
 
 以下命令需要主人或管理员权限：
@@ -377,13 +367,14 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 #### 用户表 (users)
 ```sql
 CREATE TABLE users (
-    user_id TEXT PRIMARY KEY,      -- 用户ID
-    nickname TEXT,                -- 用户昵称
-    card TEXT,                    -- 群名片
-    group_id TEXT,                -- 群ID
-    group_name TEXT,              -- 群名称
-    created_at TIMESTAMP,         -- 创建时间
-    updated_at TIMESTAMP          -- 更新时间
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- 自增ID
+    user_id TEXT,                          -- 用户ID
+    nickname TEXT,                         -- 用户昵称
+    card TEXT,                             -- 群名片
+    group_id TEXT,                         -- 群ID
+    created_at TIMESTAMP,                  -- 创建时间
+    updated_at TIMESTAMP,                  -- 更新时间
+    UNIQUE(user_id, group_id)              -- 同一用户在不同群可多条记录
 );
 ```
 
@@ -394,7 +385,6 @@ CREATE TABLE sessions (
     user_id TEXT,                 -- 用户ID
     group_id TEXT,                -- 群ID
     session_type TEXT,            -- 会话类型 (private/group)
-    context TEXT,                 -- 会话上下文(JSON)
     created_at TIMESTAMP,         -- 创建时间
     updated_at TIMESTAMP,         -- 更新时间
     is_active BOOLEAN,            -- 是否活跃
@@ -446,10 +436,12 @@ CREATE TABLE banned_words (
 ```sql
 CREATE TABLE banned_images (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    filename TEXT UNIQUE,           -- 图片文件名
-    added_by TEXT,                  -- 添加者
-    created_at TIMESTAMP,           -- 创建时间
-    is_active BOOLEAN               -- 是否活跃
+    image_file TEXT UNIQUE,        -- 图片文件名
+    violation_reason TEXT,         -- 违禁原因
+    severity TEXT,                 -- 严重程度 (warning/block/mute)
+    added_by TEXT,                 -- 添加者
+    created_at TIMESTAMP,          -- 创建时间
+    is_active BOOLEAN              -- 是否活跃
 );
 ```
 
@@ -486,6 +478,16 @@ CREATE TABLE message_cache (
     user_id TEXT,                   -- 用户ID
     group_id TEXT,                  -- 群ID
     content TEXT,                   -- 消息内容
+    created_at TIMESTAMP            -- 创建时间
+);
+```
+
+#### 图片缓存表 (image_cache)
+```sql
+CREATE TABLE image_cache (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_name TEXT UNIQUE,          -- 图片文件名
+    image_base64 TEXT,              -- 图片 base64 内容
     created_at TIMESTAMP            -- 创建时间
 );
 ```
