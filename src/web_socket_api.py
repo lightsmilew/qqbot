@@ -3414,7 +3414,7 @@ class WebSocketAPI:
                         result_text = f"✅ 已为{user_display}生成 {count} 个礼包URL\n\n"
                     else:
                         result_text = f"⚠️ 已为{user_display}生成 {count} 个礼包URL（解析失败，未绑定）\n\n"
-                    
+                    generated_url=""
                     # 输出序列号列表
                     for i, (gift_url, seq_code, binding_id) in enumerate(generated_data, 1):
                         if seq_code:
@@ -3422,6 +3422,7 @@ class WebSocketAPI:
                                 result_text += f"{i}. 编号: {binding_id} 序列号: {seq_code}\n"
                             else:
                                 result_text += f"{i}. 序列号: {seq_code}\n"
+                            generated_url += f"{gift_url}\n"
                         else:
                             result_text += f"{i}. 序列号: ❌ 解析失败\n"
                     
@@ -3431,8 +3432,10 @@ class WebSocketAPI:
                     await self.send_reply(user_id, result_text, group_id)
                     if target_user_id == str(user_id):
                         logger.info(f"生成礼包URL: 管理员{user_id} 生成{count} 解析{success_count} 绑定{bind_success_count}")
+                        logger.info(f"生成礼包URL: {generated_url}")
                     else:
                         logger.info(f"生成礼包URL: 主人{user_id} 为用户{target_user_id} 生成{count} 解析{success_count} 绑定{bind_success_count}")
+                        logger.info(f"生成礼包URL: {generated_url}")
                 except ValueError:
                     await self.send_reply(user_id, "❌ 数量必须是有效的整数\n使用方法：/gift generate [数量] [user_id]\n示例：/gift generate 10\n示例：/gift generate 10 123456789（仅主人）", group_id)
                 except Exception as e:
