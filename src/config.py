@@ -66,3 +66,15 @@ DEFAULT_ADMIN_GROUPS = [
         'group_name': '默认管理员群聊'
     }
 ]
+
+# Web登录系统配置
+# 邮箱配置（用于发送验证码）
+EMAIL_SENDER = '3826354253@qq.com'  # 发件人邮箱
+EMAIL_PASSWORD = 'qmstedfwiglbccdi'  # 邮箱授权码
+EMAIL_SMTP_SERVER = 'smtp.qq.com'  # SMTP服务器
+EMAIL_SMTP_PORT = 465  # SMTP端口
+EMAIL_SENDER_NAME = '小喵的邮件🐾'  # 发件人名称
+
+# Web服务器配置
+WEB_PORT = 5000  # Web服务器端口
+WEB_HOST = '0.0.0.0'  # Web服务器监听地址

@@ -204,6 +204,33 @@ class DatabaseManager:
             )
         ''')
         
+        # 创建Web用户登录表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS web_users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT UNIQUE,
+                password_hash TEXT,
+                email TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT 1
+            )
+        ''')
+        
+        # 创建验证码表
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS verification_codes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT,
+                email TEXT,
+                code TEXT,
+                code_type TEXT CHECK(code_type IN ('register', 'reset_password')),
+                expires_at TIMESTAMP,
+                is_used BOOLEAN DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
         # 创建索引
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions(group_id)')
@@ -217,6 +244,9 @@ class DatabaseManager:
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_violations_user_id ON violations(user_id)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_admin_users_user_id ON admin_users(user_id)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_gift_bindings_user_id ON gift_bindings(user_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_web_users_user_id ON web_users(user_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_verification_codes_user_id ON verification_codes(user_id)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_verification_codes_code ON verification_codes(code)')
         
         conn.commit()
         conn.close()
@@ -1678,3 +1708,132 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"获取所有礼包绑定失败: {e}", exc_info=True)
             return []
+    
+    # ==================== Web用户登录相关方法 ====================
+    
+    def create_web_user(self, user_id: str, password_hash: str, email: str) -> bool:
+        """创建Web用户账号"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    INSERT INTO web_users (user_id, password_hash, email, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                ''', (user_id, password_hash, email, get_current_timestamp(), get_current_timestamp()))
+                conn.commit()
+                return True
+        except Exception as e:
+            logger.error(f"创建Web用户失败: {e}", exc_info=True)
+            return False
+    
+    def get_web_user(self, user_id: str) -> Optional[Dict]:
+        """获取Web用户信息"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    SELECT user_id, password_hash, email, created_at, updated_at
+                    FROM web_users
+                    WHERE user_id = ? AND is_active = 1
+                ''', (user_id,))
+                row = cursor.fetchone()
+                if row:
+                    return {
+                        'user_id': row[0],
+                        'password_hash': row[1],
+                        'email': row[2],
+                        'created_at': row[3],
+                        'updated_at': row[4]
+                    }
+                return None
+        except Exception as e:
+            logger.error(f"获取Web用户失败: {e}", exc_info=True)
+            return None
+    
+    def update_web_user_password(self, user_id: str, password_hash: str) -> bool:
+        """更新Web用户密码"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    UPDATE web_users
+                    SET password_hash = ?, updated_at = ?
+                    WHERE user_id = ? AND is_active = 1
+                ''', (password_hash, get_current_timestamp(), user_id))
+                conn.commit()
+                return cursor.rowcount > 0
+        except Exception as e:
+            logger.error(f"更新Web用户密码失败: {e}", exc_info=True)
+            return False
+    
+    def get_web_user_by_email(self, email: str) -> Optional[Dict]:
+        """根据邮箱获取Web用户信息"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    SELECT user_id, password_hash, email, created_at, updated_at
+                    FROM web_users
+                    WHERE email = ? AND is_active = 1
+                ''', (email,))
+                row = cursor.fetchone()
+                if row:
+                    return {
+                        'user_id': row[0],
+                        'password_hash': row[1],
+                        'email': row[2],
+                        'created_at': row[3],
+                        'updated_at': row[4]
+                    }
+                return None
+        except Exception as e:
+            logger.error(f"根据邮箱获取Web用户失败: {e}", exc_info=True)
+            return None
+    
+    def save_verification_code(self, user_id: str, email: str, code: str, code_type: str, expires_at: str) -> bool:
+        """保存验证码"""
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    INSERT INTO verification_codes (user_id, email, code, code_type, expires_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (user_id, email, code, code_type, expires_at, get_current_timestamp()))
+                conn.commit()
+                return True
+        except Exception as e:
+            logger.error(f"保存验证码失败: {e}", exc_info=True)
+            return False
+    
+    def verify_code(self, user_id: str, email: str, code: str, code_type: str) -> bool:
+        """验证验证码"""
+        try:
+            from datetime import datetime
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute('''
+                    SELECT id, expires_at, is_used
+                    FROM verification_codes
+                    WHERE user_id = ? AND email = ? AND code = ? AND code_type = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                ''', (user_id, email, code, code_type))
+                row = cursor.fetchone()
+                if row:
+                    code_id, expires_at_str, is_used = row
+                    if is_used:
+                        return False
+                    # 检查是否过期
+                    expires_at = datetime.strptime(expires_at_str, '%Y-%m-%d %H:%M:%S')
+                    if datetime.now() > expires_at:
+                        return False
+                    # 标记为已使用
+                    cursor.execute('''
+                        UPDATE verification_codes SET is_used = 1 WHERE id = ?
+                    ''', (code_id,))
+                    conn.commit()
+                    return True
+                return False
+        except Exception as e:
+            logger.error(f"验证验证码失败: {e}", exc_info=True)
+            return False

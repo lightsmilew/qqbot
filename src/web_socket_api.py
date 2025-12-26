@@ -235,11 +235,11 @@ class WebSocketAPI:
                         if self.db.remove_gift_binding(binding_user_id, gift_url=index_url):
                             unbound_count += 1
                             user_stats[binding_user_id]['unbound'] += 1
-                            logger.info(f"⏰ 定时任务：用户{binding_user_id} URL未绑定已删除")
+                            logger.info(f"⏰ 定时任务：URL{index_url}未绑定已删除")
                         else:
                             failed_count += 1
                             user_stats[binding_user_id]['failed'] += 1
-                            logger.warning(f"⏰ 定时任务：用户{binding_user_id} 删除绑定失败")
+                            logger.warning(f"⏰ 定时任务：URL{index_url} 删除绑定失败")
                     else:
                         already_claimed_count += 1
                         user_stats[binding_user_id]['already_claimed'] += 1
@@ -333,13 +333,7 @@ class WebSocketAPI:
                     image_urls.append(img_url)
                     image_names.append(img_file)
                 else:
-                    logger.warning(f"图片消息缺少 url 字段，无法获取 base64: {img_file}")
-            elif seg.get('type') == 'at':
-                # 处理@消息（私聊中较少见，但保持一致性）
-                at_qq = seg.get('data', {}).get('qq', '')
-                if at_qq and str(at_qq) != str(self_id):
-                    # 私聊中直接使用QQ号，因为没有群名片
-                    content += f"@{at_qq} "
+                    logger.warning(f"图片消息缺少 url 字段，无法获取图片 {img_file}")
             elif seg.get('type') == 'reply':
                 # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
@@ -522,13 +516,13 @@ class WebSocketAPI:
                 if not img_file:
                     logger.warning("图片消息缺少 file 字段，已跳过该图片")
                     continue
-                # 使用 url 字段获取 base64，file 字段作为文件名
+                # 使用 url 字段获取，file 字段作为文件名
                 img_url = img_data.get('url', '')
                 if img_url:
                     image_urls.append(img_url)
                     image_names.append(img_file)
                 else:
-                    logger.warning(f"图片消息缺少 url 字段，无法获取 base64: {img_file}")
+                    logger.warning(f"图片消息缺少 url 字段，无法获取  {img_file}")
             elif seg.get('type') == 'reply':
                 # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
@@ -544,15 +538,20 @@ class WebSocketAPI:
                 if at_qq and str(at_qq) != str(self_id):
                     # 如果@的不是机器人自己，获取群名片并添加到消息内容中
                     try:
-                        group_id = data.get('group_id')
-                        member_info = http_api.get_group_member_info(group_id, at_qq)
-                        if member_info:
-                            # 优先使用群名片，其次使用昵称
-                            display_name = member_info.get('card') or member_info.get('nickname') or f"@{at_qq}"
-                            content += f"@{display_name} "
+                        # 如果@的是主人，直接使用主人群名片
+                        if str(at_qq) == str(self.master_user_id):
+                            content += f"@{MASTER_USER_CARD} "
                         else:
-                            # 如果获取失败，使用QQ号
-                            content += f"@{at_qq} "
+                            # 否则获取群成员信息
+                            group_id = data.get('group_id')
+                            member_info = http_api.get_group_member_info(group_id, at_qq)
+                            if member_info:
+                                # 优先使用群名片，其次使用昵称
+                                display_name = member_info.get('card') or member_info.get('nickname') or f"@{at_qq}"
+                                content += f"@{display_name} "
+                            else:
+                                # 如果获取失败，使用QQ号
+                                content += f"@{at_qq} "
                     except Exception as e:
                         # 如果获取群成员信息失败，使用QQ号
                         logger.warning(f"获取群成员信息失败: {e}")
@@ -3428,6 +3427,7 @@ class WebSocketAPI:
                     
                     if bind_success_count > 0:
                         result_text += f"\n💡 使用提示：进入游戏->美食活动->奖品兑换->礼品卡兑换->输入序列号"
+                        result_text += f"\n⚠️ 重要提醒：第二天凌晨两点之前序列号未绑定会自动失效，请不要再使用已失效的序列号"
                     
                     await self.send_reply(user_id, result_text, group_id)
                     if target_user_id == str(user_id):

@@ -4,6 +4,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import web_socket_api as ws_api
 import asyncio
+import threading
 from config import *
 from logger_config import get_logger
 
@@ -59,6 +60,15 @@ if __name__ == "__main__":
     logger.info(f"👑 主人账号: {MASTER_USER_ID}")
     logger.info(f"🎭 默认群名片: {DEFAULT_BOT_CARD}")
     logger.info(f"💬 群聊统一会话: {'启用' if ENABLE_GROUP_CONVERSATION else '禁用'}")
+    
+    # 启动Web服务器（在单独线程中运行）
+    try:
+        import web_server
+        web_server_thread = threading.Thread(target=web_server.run_web_server, daemon=True)
+        web_server_thread.start()
+        logger.info("✅ Web服务器已启动")
+    except Exception as e:
+        logger.error(f"❌ Web服务器启动失败: {e}", exc_info=True)
        
     ws_api_instance = ws_api.WebSocketAPI(
         uri=WEBSOCKET_URI, 

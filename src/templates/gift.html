@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>礼包管理 - Gift Management</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+        }
+        
+        .app-container {
+            display: flex;
+            min-height: 100vh;
+        }
+        
+        /* 侧边栏样式 */
+        .sidebar {
+            width: 250px;
+            background: #2c3e50;
+            color: white;
+            padding: 20px 0;
+            box-shadow: 2px 0 10px rgba(0,0,0,0.1);
+            position: sticky;
+            top: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow-y: auto;
+        }
+        
+        .sidebar-header {
+            padding: 0 20px 20px;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+            margin-bottom: 20px;
+            flex-shrink: 0;
+        }
+        
+        .sidebar-header h1 {
+            color: white;
+            font-size: 20px;
+            margin-bottom: 5px;
+        }
+        
+        .sidebar-header p {
+            color: rgba(255,255,255,0.7);
+            font-size: 12px;
+        }
+        
+        .sidebar-menu {
+            list-style: none;
+            flex: 1;
+            overflow-y: auto;
+        }
+        
+        .sidebar-menu li {
+            margin: 5px 0;
+        }
+        
+        .sidebar-menu a {
+            display: block;
+            padding: 12px 20px;
+            color: rgba(255,255,255,0.8);
+            text-decoration: none;
+            transition: all 0.3s;
+            border-left: 3px solid transparent;
+        }
+        
+        .sidebar-menu a:hover {
+            background: rgba(255,255,255,0.1);
+            color: white;
+        }
+        
+        .sidebar-menu a.active {
+            background: rgba(102, 126, 234, 0.3);
+            color: white;
+            border-left-color: #667eea;
+        }
+        
+        .sidebar-footer {
+            padding: 20px;
+            flex-shrink: 0;
+            border-top: 1px solid rgba(255,255,255,0.1);
+            margin-top: auto;
+        }
+        
+        .sidebar-footer button {
+            width: 100%;
+            background: #e74c3c;
+            color: white;
+            border: none;
+            padding: 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        
+        .sidebar-footer button:hover {
+            background: #c0392b;
+        }
+        
+        /* 主内容区 */
+        .main-content {
+            flex: 1;
+            padding: 20px;
+            min-height: 100vh;
+        }
+        
+        .content-wrapper {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+            padding: 30px;
+        }
+        
+        .page-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #f0f0f0;
+        }
+        
+        .page-header h2 {
+            color: #333;
+            font-size: 24px;
+        }
+        
+        .user-info {
+            color: #667eea;
+            font-weight: 500;
+        }
+        
+        .section {
+            margin-bottom: 30px;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 8px;
+        }
+        
+        .section-title {
+            font-size: 18px;
+            font-weight: bold;
+            color: #333;
+            margin-bottom: 15px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #667eea;
+        }
+        
+        .form-group {
+            margin-bottom: 15px;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 5px;
+            color: #555;
+            font-weight: 500;
+        }
+        
+        input[type="text"],
+        input[type="number"],
+        textarea {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px;
+            transition: border-color 0.3s;
+        }
+        
+        input[type="text"]:focus,
+        input[type="number"]:focus,
+        textarea:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        
+        button {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 6px;
+            font-size: 14px;
+            cursor: pointer;
+            transition: background 0.3s;
+            margin-right: 10px;
+            margin-bottom: 10px;
+        }
+        
+        button:hover {
+            background: #5568d3;
+        }
+        
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        
+        button.danger {
+            background: #e74c3c;
+        }
+        
+        button.danger:hover {
+            background: #c0392b;
+        }
+        
+        button.success {
+            background: #27ae60;
+        }
+        
+        button.success:hover {
+            background: #229954;
+        }
+        
+        .message {
+            padding: 12px;
+            border-radius: 6px;
+            margin-bottom: 15px;
+            display: none;
+        }
+        
+        .message.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        
+        .message.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        
+        .message.info {
+            background: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+        
+        .table-container {
+            overflow-x: auto;
+            margin-top: 15px;
+            min-height: 400px; /* 固定最小高度，确保分页控件位置稳定 */
+        }
+        
+        #myGiftsPagination {
+            min-height: 60px; /* 为分页控件预留固定高度空间 */
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
+        }
+        
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+        
+        th {
+            background: #667eea;
+            color: white;
+            font-weight: 600;
+        }
+        
+        tr:hover {
+            background: #f8f9fa;
+        }
+        
+        /* URL列样式 - 允许完整显示 */
+        td.url-cell {
+            max-width: 600px;
+            word-break: break-all;
+            word-wrap: break-word;
+            white-space: normal;
+        }
+        
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 20px;
+            color: #667eea;
+        }
+        
+        .loading.show {
+            display: block;
+        }
+        
+        .empty-state {
+            text-align: center;
+            padding: 40px;
+            color: #999;
+        }
+        
+        .copy-btn {
+            padding: 4px 8px;
+            font-size: 12px;
+            background: #6c757d;
+        }
+        
+        .copy-btn:hover {
+            background: #5a6268;
+        }
+        
+        .btn-group {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        
+        .pagination {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+            margin-top: 20px;
+            padding: 15px;
+        }
+        
+        .pagination button {
+            padding: 8px 15px;
+            background: #667eea;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        
+        .pagination button:hover:not(:disabled) {
+            background: #5568d3;
+        }
+        
+        .pagination button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        
+        .pagination .page-info {
+            color: #666;
+            font-size: 14px;
+        }
+        
+        /* 帮助页面样式 */
+        .help-container {
+            display: flex;
+            gap: 30px;
+            align-items: flex-start;
+        }
+        
+        .help-image {
+            flex: 0 0 auto;
+            max-width: 50%;
+        }
+        
+        .help-image img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+        
+        .help-text {
+            flex: 1;
+        }
+        
+        #helpContent pre {
+            background: #f5f5f5;
+            padding: 20px;
+            border-radius: 6px;
+            overflow-x: auto;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            font-family: 'Microsoft YaHei', 'Segoe UI', sans-serif;
+            font-size: 18px;
+            line-height: 1.8;
+            margin: 0;
+        }
+        
+        /* 页面视图 */
+        .page-view {
+            display: none;
+        }
+        
+        .page-view.active {
+            display: block;
+        }
+        
+        @media (max-width: 768px) {
+            .app-container {
+                flex-direction: column;
+            }
+            
+            .sidebar {
+                width: 100%;
+                height: auto;
+                position: relative;
+            }
+            
+            .sidebar-footer {
+                margin-top: 20px;
+            }
+            
+            .content-wrapper {
+                padding: 15px;
+            }
+            
+            table {
+                font-size: 12px;
+            }
+            
+            th, td {
+                padding: 8px;
+            }
+            
+            td.url-cell {
+                max-width: 200px;
+            }
+            
+            .help-container {
+                flex-direction: column;
+            }
+            
+            .help-image {
+                max-width: 100%;
+            }
+            
+            #helpContent pre {
+                font-size: 16px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <!-- 左侧边栏 -->
+        <div class="sidebar">
+            <div class="sidebar-header">
+                <h1>🎁 礼包管理</h1>
+                <p>Gift Management</p>
+            </div>
+            <ul class="sidebar-menu">
+                <li><a href="#" onclick="showPage('list'); return false;" class="active" id="nav-list">📋 我的礼包列表</a></li>
+                <li><a href="#" onclick="showPage('bind'); return false;" id="nav-bind">➕ 绑定URL</a></li>
+                <li><a href="#" onclick="showPage('generate'); return false;" id="nav-generate">🔑 生成序列号</a></li>
+                <li><a href="#" onclick="showPage('help'); return false;" id="nav-help">❓ 帮助</a></li>
+            </ul>
+            <div class="sidebar-footer">
+                <button onclick="logout()">登出</button>
+            </div>
+        </div>
+        
+        <!-- 主内容区 -->
+        <div class="main-content">
+            <div class="content-wrapper">
+                <!-- 消息提示 -->
+                <div class="message" id="message"></div>
+                
+                <!-- 列表页面 -->
+                <div id="page-list" class="page-view active">
+                    <div class="page-header">
+                        <h2>📋 我的礼包列表</h2>
+                        <div class="user-info" id="userInfo">欢迎使用礼包管理系统</div>
+                    </div>
+                    <div class="section">
+                        <div class="btn-group">
+                            <button onclick="loadMyGifts()">刷新列表</button>
+                        </div>
+                        <div class="loading" id="loadingMyGifts">加载中...</div>
+                        <div class="table-container" id="myGiftsTable"></div>
+                        <div id="myGiftsPagination"></div>
+                    </div>
+                </div>
+                
+                <!-- 绑定URL页面 -->
+                <div id="page-bind" class="page-view">
+                    <div class="page-header">
+                        <h2>➕ 绑定礼包URL</h2>
+                    </div>
+                    <div class="section">
+                        <div class="form-group">
+                            <label>礼包URL:</label>
+                            <input type="text" id="bindUrl" placeholder="输入礼包URL（支持index URL和gift URL）">
+                        </div>
+                        <div class="form-group">
+                            <label>备注（可选）:</label>
+                            <input type="text" id="bindNote" placeholder="输入备注信息">
+                        </div>
+                        <button onclick="bindGift()">绑定URL</button>
+                    </div>
+                </div>
+                
+                <!-- 生成序列号页面 -->
+                <div id="page-generate" class="page-view">
+                    <div class="page-header">
+                        <h2>🔑 生成序列号</h2>
+                    </div>
+                    <div class="section">
+                        <div style="background: #fff3cd; border: 1px solid #ffc107; border-radius: 6px; padding: 15px; margin-bottom: 20px; color: #856404;">
+                            <strong>⚠️ 重要提醒：</strong>第二天凌晨两点之前序列号未绑定会自动失效，请不要再使用已失效的序列号
+                        </div>
+                        <div class="form-group">
+                            <label>生成数量（1-100）:</label>
+                            <input type="number" id="generateCount" value="10" min="1" max="100">
+                        </div>
+                        <button onclick="generateGifts()">生成序列号</button>
+                        <div class="loading" id="loadingGenerate">生成中，请稍候...</div>
+                        <div id="generateResult"></div>
+                    </div>
+                </div>
+                
+                <!-- 帮助页面 -->
+                <div id="page-help" class="page-view">
+                    <div class="page-header">
+                        <h2>❓ 帮助</h2>
+                    </div>
+                    <div class="section">
+                        <div class="loading" id="loadingHelp">加载中...</div>
+                        <div id="helpContent"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <script>
+        let currentUserId = null;
+        
+        // 加载帮助内容
+        async function loadHelp() {
+            const contentEl = document.getElementById('helpContent');
+            const loadingEl = document.getElementById('loadingHelp');
+            
+            loadingEl.classList.add('show');
+            contentEl.innerHTML = '';
+            
+            try {
+                const response = await fetch('/api/gift/help');
+                const data = await response.json();
+                
+                if (data.success) {
+                    let html = '<div class="help-container">';
+                    
+                    // 显示帮助图片（如果存在）
+                    if (data.data.has_image) {
+                        html += `<div class="help-image"><img src="/api/gift/help/image" alt="帮助图片"></div>`;
+                    }
+                    
+                    // 显示帮助文本
+                    html += `<div class="help-text"><pre>${data.data.text}</pre></div>`;
+                    
+                    html += '</div>';
+                    contentEl.innerHTML = html;
+                } else {
+                    showMessage(data.message || '加载帮助内容失败', 'error');
+                    contentEl.innerHTML = '<div class="empty-state">加载失败</div>';
+                }
+            } catch (error) {
+                showMessage('加载帮助内容失败: ' + error.message, 'error');
+                contentEl.innerHTML = '<div class="empty-state">加载失败</div>';
+            } finally {
+                loadingEl.classList.remove('show');
+            }
+        }
+        
+        // 页面切换
+        function showPage(pageName) {
+            // 隐藏所有页面
+            document.querySelectorAll('.page-view').forEach(page => {
+                page.classList.remove('active');
+            });
+            
+            // 移除所有导航项的active类
+            document.querySelectorAll('.sidebar-menu a').forEach(link => {
+                link.classList.remove('active');
+            });
+            
+            // 显示选中的页面
+            document.getElementById(`page-${pageName}`).classList.add('active');
+            document.getElementById(`nav-${pageName}`).classList.add('active');
+            
+            // 如果是帮助页面，加载帮助内容
+            if (pageName === 'help') {
+                loadHelp();
+            }
+        }
+        
+        // 显示消息
+        function showMessage(text, type = 'info') {
+            const msgEl = document.getElementById('message');
+            msgEl.textContent = text;
+            msgEl.className = `message ${type}`;
+            msgEl.style.display = 'block';
+            setTimeout(() => {
+                msgEl.style.display = 'none';
+            }, 5000);
+        }
+        
+        // 我的礼包列表 - 分页相关变量
+        let giftsData = [];
+        let currentGiftsPage = 1;
+        const itemsPerPageForGifts = 5; // 每页显示5条
+        
+        // 显示礼包列表分页数据
+        function displayGiftsPage(page) {
+            const tableEl = document.getElementById('myGiftsTable');
+            const paginationEl = document.getElementById('myGiftsPagination');
+            const startIndex = (page - 1) * itemsPerPageForGifts;
+            const endIndex = startIndex + itemsPerPageForGifts;
+            const pageData = giftsData.slice(startIndex, endIndex);
+            
+            // 渲染表格
+            if (pageData.length === 0) {
+                tableEl.innerHTML = '<div class="empty-state">暂无绑定的礼包</div>';
+            } else {
+                let html = '<table><thead><tr><th>编号</th><th>备注</th><th>URL</th><th>绑定时间</th><th>操作</th></tr></thead><tbody>';
+                pageData.forEach(binding => {
+                    html += `<tr>
+                        <td>${binding.id}</td>
+                        <td>${binding.note || '-'}</td>
+                        <td class="url-cell" title="${binding.gift_url}">${binding.gift_url}</td>
+                        <td>${binding.created_at || '-'}</td>
+                        <td>
+                            <button class="copy-btn" onclick="copyToClipboard('${binding.gift_url}')">复制</button>
+                            <button class="danger" onclick="unbindGift(${binding.id})">解绑</button>
+                        </td>
+                    </tr>`;
+                });
+                html += '</tbody></table>';
+                tableEl.innerHTML = html;
+            }
+            
+            // 渲染分页控件（始终显示，位置固定）
+            const totalPages = Math.ceil(giftsData.length / itemsPerPageForGifts);
+            if (totalPages > 1) {
+                let paginationHtml = '<div class="pagination">';
+                paginationHtml += `<button onclick="changeGiftsPage(${currentGiftsPage - 1})" ${currentGiftsPage === 1 ? 'disabled' : ''}>上一页</button>`;
+                paginationHtml += `<span class="page-info">第 ${currentGiftsPage} 页 / 共 ${totalPages} 页（共 ${giftsData.length} 条）</span>`;
+                paginationHtml += `<button onclick="changeGiftsPage(${currentGiftsPage + 1})" ${currentGiftsPage === totalPages ? 'disabled' : ''}>下一页</button>`;
+                paginationHtml += '</div>';
+                paginationEl.innerHTML = paginationHtml;
+            } else {
+                // 如果只有一页或没有数据，显示空的分页容器以保持位置（保留高度）
+                paginationEl.innerHTML = '<div style="height: 60px;"></div>';
+            }
+        }
+        
+        // 切换礼包列表页面
+        function changeGiftsPage(page) {
+            const totalPages = Math.ceil(giftsData.length / itemsPerPageForGifts);
+            if (page < 1 || page > totalPages) {
+                return;
+            }
+            currentGiftsPage = page;
+            displayGiftsPage(currentGiftsPage);
+        }
+        
+        // 加载我的礼包列表
+        async function loadMyGifts() {
+            const tableEl = document.getElementById('myGiftsTable');
+            const paginationEl = document.getElementById('myGiftsPagination');
+            const loadingEl = document.getElementById('loadingMyGifts');
+            
+            loadingEl.classList.add('show');
+            tableEl.innerHTML = '';
+            paginationEl.innerHTML = '';
+            
+            try {
+                const response = await fetch('/api/gift/list');
+                const data = await response.json();
+                
+                if (data.success) {
+                    // 保存所有数据
+                    giftsData = data.data || [];
+                    currentGiftsPage = 1;
+                    
+                    // 显示第一页
+                    displayGiftsPage(1);
+                } else {
+                    showMessage(data.message || '加载失败', 'error');
+                    tableEl.innerHTML = '<div class="empty-state">加载失败</div>';
+                }
+            } catch (error) {
+                showMessage('加载失败: ' + error.message, 'error');
+                tableEl.innerHTML = '<div class="empty-state">加载失败</div>';
+            } finally {
+                loadingEl.classList.remove('show');
+            }
+        }
+        
+        // 绑定URL
+        async function bindGift() {
+            const url = document.getElementById('bindUrl').value.trim();
+            const note = document.getElementById('bindNote').value.trim();
+            
+            if (!url) {
+                showMessage('请输入URL', 'error');
+                return;
+            }
+            
+            try {
+                const response = await fetch('/api/gift/bind', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({url: url, note: note})
+                });
+                
+                const data = await response.json();
+                if (data.success) {
+                    showMessage('绑定成功！', 'success');
+                    document.getElementById('bindUrl').value = '';
+                    document.getElementById('bindNote').value = '';
+                    // 切换到列表页面并刷新
+                    showPage('list');
+                    loadMyGifts();
+                } else {
+                    showMessage(data.message || '绑定失败', 'error');
+                }
+            } catch (error) {
+                showMessage('绑定失败: ' + error.message, 'error');
+            }
+        }
+        
+        // 解绑
+        async function unbindGift(bindingId) {
+            if (!confirm('确定要解绑这个URL吗？')) {
+                return;
+            }
+            
+            try {
+                const response = await fetch('/api/gift/unbind', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({identifier: bindingId.toString()})
+                });
+                
+                const data = await response.json();
+                if (data.success) {
+                    showMessage('解绑成功！', 'success');
+                    loadMyGifts();
+                } else {
+                    showMessage(data.message || '解绑失败', 'error');
+                }
+            } catch (error) {
+                showMessage('解绑失败: ' + error.message, 'error');
+            }
+        }
+        
+        // 生成序列号 - 分页相关变量
+        let generatedData = [];
+        let currentPage = 1;
+        const itemsPerPage = 5; // 每页显示20条
+        
+        // 显示分页数据
+        function displayPage(page) {
+            const resultEl = document.getElementById('generateResult');
+            const startIndex = (page - 1) * itemsPerPage;
+            const endIndex = startIndex + itemsPerPage;
+            const pageData = generatedData.slice(startIndex, endIndex);
+            
+            let html = '<h3>生成结果:</h3>';
+            html += '<table><thead><tr><th>序号</th><th>序列号</th><th>绑定编号</th><th>URL</th><th>操作</th></tr></thead><tbody>';
+            pageData.forEach((item, index) => {
+                const globalIndex = startIndex + index + 1;
+                html += `<tr>
+                    <td>${globalIndex}</td>
+                    <td>${item.sequence_code || '解析失败'}</td>
+                    <td>${item.binding_id || '-'}</td>
+                    <td class="url-cell" title="${item.gift_url}">${item.gift_url}</td>
+                    <td><button class="copy-btn" onclick="copyToClipboard('${item.gift_url}')">复制URL</button></td>
+                </tr>`;
+            });
+            html += '</tbody></table>';
+            
+            // 添加分页控件
+            const totalPages = Math.ceil(generatedData.length / itemsPerPage);
+            if (totalPages > 1) {
+                html += '<div class="pagination">';
+                html += `<button onclick="changePage(${currentPage - 1})" ${currentPage === 1 ? 'disabled' : ''}>上一页</button>`;
+                html += `<span class="page-info">第 ${currentPage} 页 / 共 ${totalPages} 页（共 ${generatedData.length} 条）</span>`;
+                html += `<button onclick="changePage(${currentPage + 1})" ${currentPage === totalPages ? 'disabled' : ''}>下一页</button>`;
+                html += '</div>';
+            }
+            
+            resultEl.innerHTML = html;
+        }
+        
+        // 切换页面（分页）
+        function changePage(page) {
+            const totalPages = Math.ceil(generatedData.length / itemsPerPage);
+            if (page < 1 || page > totalPages) {
+                return;
+            }
+            currentPage = page;
+            displayPage(currentPage);
+        }
+        
+        // 生成序列号
+        async function generateGifts() {
+            const count = parseInt(document.getElementById('generateCount').value);
+            
+            if (count < 1 || count > 100) {
+                showMessage('生成数量必须在1-100之间', 'error');
+                return;
+            }
+            
+            const loadingEl = document.getElementById('loadingGenerate');
+            const resultEl = document.getElementById('generateResult');
+            
+            loadingEl.classList.add('show');
+            resultEl.innerHTML = '';
+            
+            try {
+                const response = await fetch('/api/gift/generate', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({count: count})
+                });
+                
+                const data = await response.json();
+                loadingEl.classList.remove('show');
+                
+                if (data.success) {
+                    showMessage(data.message, 'success');
+                    
+                    // 保存生成的数据
+                    generatedData = data.data;
+                    currentPage = 1;
+                    
+                    // 显示第一页
+                    displayPage(1);
+                    
+                    loadMyGifts();
+                } else {
+                    showMessage(data.message || '生成失败', 'error');
+                }
+            } catch (error) {
+                loadingEl.classList.remove('show');
+                showMessage('生成失败: ' + error.message, 'error');
+            }
+        }
+        
+        // 复制到剪贴板
+        function copyToClipboard(text) {
+            navigator.clipboard.writeText(text).then(() => {
+                showMessage('已复制到剪贴板', 'success');
+            }).catch(err => {
+                showMessage('复制失败', 'error');
+            });
+        }
+        
+        // 登出
+        async function logout() {
+            try {
+                const response = await fetch('/api/logout', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'}
+                });
+                
+                const data = await response.json();
+                if (data.success) {
+                    window.location.href = '/';
+                } else {
+                    showMessage('登出失败', 'error');
+                }
+            } catch (error) {
+                showMessage('登出失败: ' + error.message, 'error');
+            }
+        }
+        
+        // 获取用户信息
+        async function loadUserInfo() {
+            try {
+                const response = await fetch('/api/gift/list');
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.success) {
+                        const userInfoEl = document.getElementById('userInfo');
+                        userInfoEl.innerHTML = '<span style="color: #667eea; font-weight: 500;">欢迎使用礼包管理系统</span>';
+                    }
+                }
+            } catch (error) {
+                console.error('获取用户信息失败:', error);
+            }
+        }
+        
+        // 加载帮助内容
+        async function loadHelp() {
+            const contentEl = document.getElementById('helpContent');
+            const loadingEl = document.getElementById('loadingHelp');
+            
+            loadingEl.classList.add('show');
+            contentEl.innerHTML = '';
+            
+            try {
+                const response = await fetch('/api/gift/help');
+                const data = await response.json();
+                
+                if (data.success) {
+                    let html = '<div class="help-container">';
+                    
+                    // 显示帮助图片（如果存在）
+                    if (data.data.has_image) {
+                        html += `<div class="help-image"><img src="/api/gift/help/image" alt="帮助图片"></div>`;
+                    }
+                    
+                    // 显示帮助文本
+                    html += `<div class="help-text"><pre>${data.data.text}</pre></div>`;
+                    
+                    html += '</div>';
+                    contentEl.innerHTML = html;
+                } else {
+                    showMessage(data.message || '加载帮助内容失败', 'error');
+                    contentEl.innerHTML = '<div class="empty-state">加载失败</div>';
+                }
+            } catch (error) {
+                showMessage('加载帮助内容失败: ' + error.message, 'error');
+                contentEl.innerHTML = '<div class="empty-state">加载失败</div>';
+            } finally {
+                loadingEl.classList.remove('show');
+            }
+        }
+        
+        // 页面加载时自动加载我的礼包列表
+        window.onload = function() {
+            loadUserInfo();
+            loadMyGifts();
+        };
+    </script>
+</body>
+</html>
