@@ -25,15 +25,16 @@ class CSTFormatter(Formatter):
         return s
 
 
-class PreserveMainLogHandler(TimedRotatingFileHandler):
-    """自定义的按日期轮转处理器，平时写入当前日期的日志文件，轮转时将日志追加到总日志文件"""
+class DateRotatingLogHandler(TimedRotatingFileHandler):
+    """自定义的按日期轮转处理器，日志按日期保存为 all-YYYY-MM-DD.log 格式"""
     
-    def __init__(self, main_log_path, when='midnight', interval=1, backupCount=0, encoding=None, delay=False, utc=False):
+    def __init__(self, log_dir, base_name='all', when='midnight', interval=1, backupCount=0, encoding=None, delay=False, utc=False):
         """
         初始化处理器
         
         Args:
-            main_log_path: 总日志文件路径（all.log），用于轮转时追加
+            log_dir: 日志文件存储目录
+            base_name: 日志文件基础名称（默认：'all'）
             when: 轮转时间（默认：midnight）
             interval: 轮转间隔（默认：1天）
             backupCount: 保留的日期日志文件数量（默认：0，不删除）
@@ -43,12 +44,11 @@ class PreserveMainLogHandler(TimedRotatingFileHandler):
         """
         # 计算当前日期的日志文件路径
         current_date = time.strftime('%Y-%m-%d', time.localtime())
-        log_dir = os.path.dirname(main_log_path)
-        base_name = os.path.splitext(os.path.basename(main_log_path))[0]  # 去掉路径和扩展名，得到 'all'
         current_date_log_path = os.path.join(log_dir, f'{base_name}-{current_date}.log')
         
-        # 保存总日志文件路径，用于轮转时追加
-        self.main_log_path = main_log_path
+        # 保存配置信息
+        self.log_dir = log_dir
+        self.base_name = base_name
         
         # 使用当前日期的日志文件路径初始化父类
         super().__init__(current_date_log_path, when=when, interval=interval, backupCount=backupCount, 
@@ -56,38 +56,16 @@ class PreserveMainLogHandler(TimedRotatingFileHandler):
     
     def doRollover(self):
         """
-        执行轮转：将昨天的日期日志文件内容追加到总日志文件（all.log），然后创建新的日期日志文件
+        执行轮转：创建新的日期日志文件，并清理2周前的旧日志文件
         """
         if self.stream:
             self.stream.close()
             self.stream = None
         
-        # 保存昨天的日志文件路径（轮转时 baseFilename 还是昨天的日期）
-        yesterday_log_path = self.baseFilename
-        
-        # 如果昨天的日期日志文件存在，将其内容追加到总日志文件（all.log）
-        if os.path.exists(yesterday_log_path):
-            try:
-                # 读取昨天的日志文件内容
-                with open(yesterday_log_path, 'r', encoding=self.encoding or 'utf-8') as f:
-                    yesterday_content = f.read()
-                
-                # 追加到总日志文件（all.log）
-                if yesterday_content.strip():  # 如果内容不为空
-                    with open(self.main_log_path, 'a', encoding=self.encoding or 'utf-8') as f:
-                        f.write(yesterday_content)
-                        if not yesterday_content.endswith('\n'):
-                            f.write('\n')
-            except Exception as e:
-                # 如果处理失败，记录错误但不中断
-                print(f"警告：追加日志到总日志文件失败 {yesterday_log_path} -> {self.main_log_path}: {e}")
-        
         # 计算今天的日期日志文件路径
         current_time = time.localtime()
         today_date_str = time.strftime('%Y-%m-%d', current_time)
-        log_dir = os.path.dirname(self.main_log_path)
-        base_name = os.path.splitext(os.path.basename(self.main_log_path))[0]
-        today_log_path = os.path.join(log_dir, f'{base_name}-{today_date_str}.log')
+        today_log_path = os.path.join(self.log_dir, f'{self.base_name}-{today_date_str}.log')
         
         # 更新 baseFilename 为今天的日期日志文件路径
         self.baseFilename = today_log_path
@@ -97,25 +75,23 @@ class PreserveMainLogHandler(TimedRotatingFileHandler):
         
         # 清理旧文件（删除2周之前的日志，但保留error级别）
         from datetime import datetime, timedelta
-        log_dir = os.path.dirname(self.main_log_path)
-        base_name_only = base_name  # 'all'
         
         # 只处理 all-YYYY-MM-DD.log 格式的文件（不处理error日志）
-        if base_name_only == 'all':
+        if self.base_name == 'all':
             # 计算2周前的日期
             two_weeks_ago = datetime.now() - timedelta(days=14)
             threshold_date_str = two_weeks_ago.strftime('%Y-%m-%d')
             
             # 查找所有匹配的文件：all-YYYY-MM-DD.log
-            pattern = re.compile(rf'^{re.escape(base_name_only)}-(\d{{4}}-\d{{2}}-\d{{2}})\.log$')
+            pattern = re.compile(rf'^{re.escape(self.base_name)}-(\d{{4}}-\d{{2}}-\d{{2}})\.log$')
             
-            for filename in os.listdir(log_dir):
+            for filename in os.listdir(self.log_dir):
                 match = pattern.match(filename)
                 if match:
                     file_date_str = match.group(1)
                     # 如果文件日期早于2周前，删除文件
                     if file_date_str < threshold_date_str:
-                        file_path = os.path.join(log_dir, filename)
+                        file_path = os.path.join(self.log_dir, filename)
                         if os.path.isfile(file_path):
                             try:
                                 os.remove(file_path)
@@ -153,16 +129,9 @@ def setup_logger(name: str = 'qqbot', log_dir: str = 'logs'):
         datefmt='%Y-%m-%d %H:%M:%S'
     )
     
-    # 自定义文件名格式函数：统一处理 all.log 和 error.log 的轮转文件命名
-    # all.log: all.log.2025-01-21 -> all-2025-01-21.log
+    # 自定义文件名格式函数：处理 error.log 的轮转文件命名
     # error.log: error.log.1 -> error-1.log
     def log_namer(name):
-        # 处理日期轮转格式（all.log）
-        date_match = re.match(r'^(.+)\.log\.(\d{4}-\d{2}-\d{2})$', name)
-        if date_match:
-            base_name, date_str = date_match.groups()
-            return f'{base_name}-{date_str}.log'
-        
         # 处理数字轮转格式（error.log）
         num_match = re.match(r'^error\.log\.(\d+)$', name)
         if num_match:
@@ -171,10 +140,10 @@ def setup_logger(name: str = 'qqbot', log_dir: str = 'logs'):
         
         return name
     
-    # 文件处理器 - 所有级别的日志（按日期轮转，保留 all.log 作为总日志）
-    all_log_file = os.path.join(log_dir, 'all.log')
-    file_handler = PreserveMainLogHandler(
-        all_log_file,
+    # 文件处理器 - 所有级别的日志（按日期轮转，保存为 all-YYYY-MM-DD.log 格式）
+    file_handler = DateRotatingLogHandler(
+        log_dir=log_dir,
+        base_name='all',
         when='midnight',  # 每天午夜轮转
         interval=1,  # 每1天
         backupCount=0,  # 不使用backupCount，改为在轮转时删除2周前的日志

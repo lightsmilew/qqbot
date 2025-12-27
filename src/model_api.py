@@ -182,10 +182,10 @@ class MODELAPI:
             # 添加当前日期到系统提示词
             current_date = get_current_date_str()
             # 添加情绪返回要求和回复方式要求
-            emotion_instruction = "\n\n【情绪标识要求】\n在每次回复的末尾，请以 [EMOTION: 情绪类型] 的格式标注当前回复的情绪。可选的情绪类型包括：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）。根据你的回复内容和语气选择最合适的情绪类型。"
+            emotion_instruction = "\n\n【⚠️ 强制要求：情绪标识】\n你必须在每次回复的末尾，严格按照以下格式标注情绪，这是必须的，不能省略：\n[EMOTION: 情绪类型]\n\n可选的情绪类型（必须使用英文小写）：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）\n\n示例：如果回复是开心的，必须在末尾添加 [EMOTION: happy]\n\n重要：这个标识必须出现在回复的最后，不能省略！"
             reply_method_instruction = ""
             if current_message_id:
-                reply_method_instruction = f"\n\n【回复方式要求】\n在回复的末尾，请以 [REPLY_METHOD: at] 或 [REPLY_METHOD: reply] 的格式标注回复方式。\n- 使用at方式：适合一般回复，会@用户\n- 使用reply方式：适合回复特定消息，会显示为回复该消息"
+                reply_method_instruction = f"\n\n【⚠️ 强制要求：回复方式标识】\n你必须在每次回复的末尾，严格按照以下格式标注回复方式，这是必须的，不能省略：\n[REPLY_METHOD: at] 或 [REPLY_METHOD: reply]\n\n- 使用 [REPLY_METHOD: at]：适合一般回复，会@用户\n- 使用 [REPLY_METHOD: reply]：适合回复特定消息，会显示为回复该消息\n\n重要：这个标识必须出现在回复的最后，不能省略！"
             system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}"
             
             messages.append({"role": "system", "content": system_prompt})
@@ -197,7 +197,6 @@ class MODELAPI:
             user_content = message if message else ""
 
             messages.append({"role": "user", "content": user_content})
-            
             response = self.deepseek_client.chat.completions.create(
                 model="deepseek-chat",  # 使用文本模型
                 messages=messages
@@ -357,7 +356,7 @@ class MODELAPI:
         emotion = 'happy'
         reply_method = 'at'
         
-        # 匹配 [EMOTION: 情绪类型] 格式
+        # 匹配 [EMOTION: 情绪类型] 格式（支持多种可能的格式）
         emotion_pattern = r'\[EMOTION:\s*(\w+)\]\s*'
         emotion_match = re.search(emotion_pattern, raw_content, re.IGNORECASE)
         if emotion_match:
@@ -366,8 +365,8 @@ class MODELAPI:
             valid_emotions = ['happy', 'angry', 'sad', 'puzzled', 'laugh', 'scared']
             if emotion not in valid_emotions:
                 emotion = 'happy'  # 默认情绪
-            # 移除情绪标识
-            raw_content = re.sub(emotion_pattern, '', raw_content)
+            # 移除情绪标识（使用全局替换，移除所有匹配）
+            raw_content = re.sub(emotion_pattern, '', raw_content, flags=re.IGNORECASE)
         
         # 匹配 [REPLY_METHOD: at] 或 [REPLY_METHOD: reply] 格式
         reply_method_pattern = r'\[REPLY_METHOD:\s*(\w+)\]\s*'
@@ -378,8 +377,8 @@ class MODELAPI:
                 reply_method = 'reply'
             elif method == '@' or method == 'at':
                 reply_method = 'at'
-            # 移除回复方式标识
-            raw_content = re.sub(reply_method_pattern, '', raw_content)
+            # 移除回复方式标识（使用全局替换，移除所有匹配）
+            raw_content = re.sub(reply_method_pattern, '', raw_content, flags=re.IGNORECASE)
         
         # 移除所有标识后，只保留实际内容
         content = raw_content.strip()
@@ -422,10 +421,10 @@ class MODELAPI:
             # 添加当前日期到系统提示词
             current_date = get_current_date_str()
             # 添加情绪返回要求和回复方式要求
-            emotion_instruction = "\n\n【情绪标识要求】\n在每次回复的末尾，请以 [EMOTION: 情绪类型] 的格式标注当前回复的情绪。可选的情绪类型包括：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）。根据你的回复内容和语气选择最合适的情绪类型。"
+            emotion_instruction = "\n\n【重要：情绪标识要求】\n你必须在每次回复的末尾，严格按照以下格式标注情绪：\n[EMOTION: 情绪类型]\n\n可选的情绪类型（必须使用英文小写）：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）\n\n示例：如果回复是开心的，必须在末尾添加 [EMOTION: happy]\n\n注意：这个标识必须出现在回复的最后，不能省略！"
             reply_method_instruction = ""
             if current_message_id:
-                reply_method_instruction = f"\n\n【回复方式要求】\n在回复的末尾，请以 [REPLY_METHOD: at] 或 [REPLY_METHOD: reply] 的格式标注回复方式。\n- 使用at方式：适合一般回复，会@用户\n- 使用reply方式：适合回复特定消息，会显示为回复该消息"
+                reply_method_instruction = f"\n\n【重要：回复方式要求】\n你必须在每次回复的末尾，严格按照以下格式标注回复方式：\n[REPLY_METHOD: at] 或 [REPLY_METHOD: reply]\n\n- 使用 [REPLY_METHOD: at]：适合一般回复，会@用户\n- 使用 [REPLY_METHOD: reply]：适合回复特定消息，会显示为回复该消息\n\n注意：这个标识必须出现在回复的最后，不能省略！"
             system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}"
             
             messages.append({"role": "system", "content": system_prompt})
