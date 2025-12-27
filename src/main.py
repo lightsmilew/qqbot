@@ -50,7 +50,7 @@ def create_message_handler(ws_api_instance):
                 except Exception as e:
                     logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
             asyncio.create_task(handle_group())
-        print("收到消息：", data)
+        #print("收到消息：", data)
     
     return handle_web_message
 
