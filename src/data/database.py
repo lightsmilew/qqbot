@@ -1271,6 +1271,8 @@ class DatabaseManager:
     def clear_cache_tables(self) -> tuple:
         """清空缓存消息表和图片表
         
+        使用DROP TABLE + CREATE TABLE方式，避免DELETE操作占用大量空间
+        
         Returns:
             tuple: (消息缓存删除数量, 图片缓存删除数量)
         """
@@ -1283,9 +1285,31 @@ class DatabaseManager:
                 cursor.execute('SELECT COUNT(*) FROM image_cache')
                 image_count = cursor.fetchone()[0]
                 
-                # 清空表
-                cursor.execute('DELETE FROM message_cache')
-                cursor.execute('DELETE FROM image_cache')
+                # 使用DROP TABLE + CREATE TABLE方式，避免DELETE操作占用大量空间
+                # 删除并重建消息缓存表
+                cursor.execute('DROP TABLE IF EXISTS message_cache')
+                cursor.execute('''
+                    CREATE TABLE message_cache (
+                        message_id TEXT PRIMARY KEY,
+                        user_id TEXT,
+                        group_id TEXT,
+                        content TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                ''')
+                
+                # 删除并重建图片缓存表
+                cursor.execute('DROP TABLE IF EXISTS image_cache')
+                cursor.execute('''
+                    CREATE TABLE image_cache (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        file_name TEXT,
+                        image_base64 TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE(file_name)
+                    )
+                ''')
+                
                 conn.commit()
                 
                 return (message_count, image_count)
