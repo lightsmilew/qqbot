@@ -6,6 +6,7 @@ import asyncio
 import random
 import base64
 import requests
+import re
 from datetime import datetime, timezone, timedelta
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -20,7 +21,6 @@ from typing import List
 from logger_config import get_logger
 from config import MASTER_USER_ID
 from config import MASTER_USER_CARD
-from config import DEFAULT_BOT_CARD
 from config import SUMMARY_MAX_CONTEXT_LENGTH
 from config import STICKER_REPLY_PROB
 # 获取日志记录器
@@ -38,8 +38,6 @@ class WebSocketAPI:
         self.session_manager = SessionManager(db_instance=self.db)
         self.content_filter = ContentFilter(db_instance=self.db)
         self.trigger_config = TriggerConfig()
-        self.bot_cards = {}  # 存储每个群的群名片 {group_id: card}
-        self.default_bot_card = DEFAULT_BOT_CARD  # 默认群名片
         self.enable_group_conversation = True  # 启用群聊统一会话
         self._send_lock = asyncio.Lock()  # 添加发送锁，确保并发安全
         self._response_queue = asyncio.Queue()  # API响应队列
@@ -53,47 +51,9 @@ class WebSocketAPI:
         self.voice_character = 'lucy-voice-suxinjiejie'
         # 待审批的好友请求 {flag: {'user_id': str, 'comment': str, 'time': str}}
         self.pending_friend_requests = {}
-        # 启动时一次性初始化群名片
-        try:
-            self._initialize_all_group_cards()
-        except Exception as e:
-            logger.warning(f"初始化群名片失败，将使用默认群名片: {e}", exc_info=True)
         self._scheduled_task = None  # 定时任务
         logger.info("✅ WebSocketAPI 初始化完成")
     
-    def _initialize_all_group_cards(self):
-        """初始化所有群的群名片（单次拉取）"""
-        try:
-            group_cards = http_api.initialize_group_cards() or {}
-            self.bot_cards = group_cards
-            logger.info(f"✅ 群名片初始化完成：共加载 {len(self.bot_cards)} 个群")
-        except Exception as e:
-            logger.error(f"❌ 群名片初始化异常: {e}", exc_info=True)
-    
-    def get_bot_card(self, group_id: str = None) -> str:
-        """获取指定群的机器人群名片"""
-        if group_id:
-            # 启动时已进行一次性初始化；若不存在则直接返回默认群名片，不再进行动态请求
-            return self.bot_cards.get(group_id, self.default_bot_card)
-        return self.default_bot_card
-    
-    def update_bot_card(self, group_id: str = None):
-        """动态更新指定群的机器人群名片"""
-        try:
-            if group_id:
-                # 获取该群中的群名片
-                card = http_api.get_bot_card(group_id=group_id)
-                if card and card != self.default_bot_card:
-                    self.bot_cards[group_id] = card
-                    logger.info(f"更新群 {group_id} 的机器人群名片: {card}")
-                else:
-                    # 如果获取失败，使用默认群名片
-                    self.bot_cards[group_id] = self.default_bot_card
-                    logger.info(f"群 {group_id} 使用默认群名片: {self.default_bot_card}")
-        except Exception as e:
-            logger.error(f"更新群 {group_id} 的机器人群名片失败: {e}")
-            if group_id:
-                self.bot_cards[group_id] = self.default_bot_card
     
     async def connect(self):
         # 使用WebSocket的keepalive机制
@@ -374,16 +334,6 @@ class WebSocketAPI:
             if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
                 return
 
-        # 记录消息内容和ID（记录完整内容，包含被回复的消息ID和内容；图片用占位符）
-        cache_content = display_content if display_content else "[空消息]"
-        if message_id:
-            self.db.cache_message(str(message_id), user_id, None, cache_content)
-            # 缓存图片base64（按文件名唯一）
-            for img_src, img_name in zip(image_urls, image_names):
-                img_b64 = tl.fetch_image_base64(img_src)
-                if img_b64:
-                    self.db.cache_image(img_name or '', img_b64)
-        
         # 内容过滤检查（跳过命令）
         # 只检测当前消息的内容，不包括被回复的消息内容
         if not tl.is_management_command(current_content):
@@ -438,10 +388,23 @@ class WebSocketAPI:
                     
                     return  # 检测到违禁图后直接返回，不继续处理
         
+        # 缓存图片（即使不触发对话也缓存）
+        if image_urls and message_id:
+            for img_src, img_name in zip(image_urls, image_names):
+                img_b64 = tl.fetch_image_base64(img_src)
+                if img_b64:
+                    self.db.cache_image(img_name or '', img_b64)
+        
         # 处理会话管理命令（使用当前消息内容，不包含被回复的消息内容）
         if current_content.startswith('/'):
             await self.handle_session_command(user_id, current_content, nickname, None, data)
             return
+        
+        # 缓存消息内容到数据库（记录完整内容，包含被回复的消息；图片用占位符）
+        # 只有会触发对话的消息才需要缓存（命令已在上方返回，这里都会进入对话）
+        cache_content = display_content if display_content else "[空消息]"
+        if message_id:
+            self.db.cache_message(str(message_id), user_id, None, cache_content)
         
         # 检查是否是主人，如果是主人则替换card为配置的主人群名片
         is_master = str(user_id) == self.master_user_id
@@ -464,23 +427,31 @@ class WebSocketAPI:
         try:
             # 检查是否有图片，如果有图片则调用识图功能
             if image_urls:
-                reply_content = self.model_api.analyze_images_with_session(
+                reply_with_emotion = self.model_api.analyze_images_with_session(
                     image_urls=image_urls,
                     session_messages=session_messages,
                     text=content
                 )
             else:
                 # 没有图片时使用普通文本API
-                reply_content = self.model_api.send_message_with_session(
+                reply_with_emotion = self.model_api.send_message_with_session(
                     message=content,
                     session_messages=session_messages
                 )
             
-            # 添加助手回复到会话
+            # 解析情绪和内容
+            parts = reply_with_emotion.rsplit('|', 1)
+            if len(parts) == 2:
+                reply_content, emotion = parts
+            else:
+                reply_content = reply_with_emotion
+                emotion = 'happy'  # 默认情绪
+            
+            # 添加助手回复到会话（只保存内容，不包含情绪标识）
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
             
-            # 发送回复
-            await self.send_reply(user_id, reply_content, None, add_sticker=True)
+            # 发送回复（传递情绪信息用于表情包选择）
+            await self.send_reply(user_id, reply_content, None, add_sticker=True, emotion=emotion)
             
         except Exception as e:
             logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
@@ -589,21 +560,6 @@ class WebSocketAPI:
             if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
                 return
 
-        # 缓存消息内容到数据库（记录完整内容，包含被回复的消息；图片用占位符）
-        cache_content = display_content if display_content else "[空消息]"
-        if message_id:
-            self.db.cache_message(
-                str(message_id),
-                str(sender.get('user_id')),
-                str(group_id),
-                cache_content
-            )
-            # 缓存图片base64（按文件名唯一）
-            for img_src, img_name in zip(image_urls, image_names):
-                img_b64 = tl.fetch_image_base64(img_src)
-                if img_b64:
-                    self.db.cache_image(img_name or '', img_b64)
-        
         # 检查是否为管理员群聊，只有管理员群聊才进行内容过滤
         is_admin_group = self.session_manager.db.is_admin_group(group_id)
         
@@ -671,12 +627,16 @@ class WebSocketAPI:
                         
                         return  # 撤回后直接返回，不继续处理
         
+        # 缓存图片（即使不触发对话也缓存）
+        if image_urls and message_id:
+            for img_src, img_name in zip(image_urls, image_names):
+                img_b64 = tl.fetch_image_base64(img_src)
+                if img_b64:
+                    self.db.cache_image(img_name or '', img_b64)
         
-        # 获取当前群的机器人群名片
-        bot_card = self.get_bot_card(group_id)
         
         # 检查触发条件
-        trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, bot_card, sender.get('user_id'))
+        trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, sender.get('user_id'))
         
         # 处理会话管理命令（不@也能触发，但只对特定用户生效）
         if trigger_results['command_trigger']:
@@ -686,6 +646,16 @@ class WebSocketAPI:
         
         # 检查是否应该触发机器人回复
         if trigger_results['should_trigger']:
+            # 缓存消息内容到数据库（记录完整内容，包含被回复的消息；图片用占位符）
+            # 只有会触发对话的消息才需要缓存
+            cache_content = display_content if display_content else "[空消息]"
+            if message_id:
+                self.db.cache_message(
+                    str(message_id),
+                    str(sender.get('user_id')),
+                    str(group_id),
+                    cache_content
+                )
             
             # 检查是否是主人，如果是主人则替换card为配置的主人群名片
             is_master = str(sender.get('user_id')) == self.master_user_id
@@ -719,32 +689,46 @@ class WebSocketAPI:
                 # 获取对话上下文
                 session_messages = self.session_manager.get_conversation_context(session_id)
             
-            # 构造回复消息
-            reply_message = []
-            # at对方
-            reply_message.append({
-                "type": "at",
-                "data": {
-                    "qq": sender.get('user_id')
-                }
-            })
-            
             try:
+                # 获取当前消息ID（用于回复方式选择）
+                current_msg_id = str(message_id) if message_id else None
+                
                 # 检查是否有图片，如果有图片则调用识图功能
                 if image_urls:
-                    reply_content = self.model_api.analyze_images_with_session(
+                    reply_with_metadata = self.model_api.analyze_images_with_session(
                         image_urls=image_urls,
                         session_messages=session_messages,
-                        text=content
+                        text=content,
+                        current_message_id=current_msg_id
                     )
                 else:
                     # 没有图片时使用普通文本API
-                    reply_content = self.model_api.send_message_with_session(
+                    reply_with_metadata = self.model_api.send_message_with_session(
                         message=content,
-                        session_messages=session_messages
+                        session_messages=session_messages,
+                        current_message_id=current_msg_id
                     )
                 
-                # 添加助手回复到会话
+                # 解析回复内容、情绪、回复方式
+                # 格式：内容|情绪|回复方式
+                parts = reply_with_metadata.rsplit('|', 2)
+                if len(parts) == 3:
+                    reply_content, emotion, reply_method = parts
+                elif len(parts) == 2:
+                    reply_content, emotion = parts
+                    reply_method = 'at'
+                else:
+                    reply_content = reply_with_metadata
+                    emotion = 'happy'
+                    reply_method = 'at'
+                
+                # 验证回复方式（将@兼容转换为at）
+                if reply_method == '@':
+                    reply_method = 'at'
+                elif reply_method not in ['at', 'reply']:
+                    reply_method = 'at'
+                
+                # 添加助手回复到会话（只保存内容，不包含情绪标识）
                 if self.enable_group_conversation:
                     # 使用群聊统一会话模式
                     self.session_manager.add_group_assistant_message(group_id, reply_content)
@@ -781,19 +765,42 @@ class WebSocketAPI:
                             group_id
                         )
                 else:
-                    # 文字部分
+                    # 构造回复消息段
+                    reply_message = []
+                    
+                    # 根据回复方式添加不同的消息段
+                    if reply_method == 'reply' and message_id:
+                        # 使用reply方式回复（使用当前消息ID）
+                        reply_message.append({
+                            "type": "reply",
+                            "data": {
+                                "id": str(message_id)
+                            }
+                        })
+                    else:
+                        # 使用at方式回复（默认）
+                        reply_message.append({
+                            "type": "at",
+                            "data": {
+                                "qq": sender.get('user_id')
+                            }
+                        })
+                    
+                    # 添加文字内容
                     reply_message.append({
                         "type": "text",
                         "data": {
                             "text": reply_content
                         }
                     })
+                    
                     # 统一封装发送（按既定段，避免二次加表情包）
                     await self.send_reply(
                         sender.get('user_id'),
                         group_id=group_id,
                         segments=reply_message,
-                        add_sticker=True
+                        add_sticker=True,
+                        emotion=emotion
                     )
                 
             except Exception as e:
@@ -921,7 +928,7 @@ class WebSocketAPI:
             elif cmd == '/cleanup':
                 # 清理命令统一入口
                 if len(parts) < 2:
-                    await self.send_reply(user_id, "用法：/cleanup logs [天数]\n示例：/cleanup logs 30", group_id)
+                    await self.send_reply(user_id, "用法：/cleanup logs [天数]\n示例：/cleanup logs 14（默认14天，即2周）", group_id)
                     return
                 
                 sub_cmd = parts[1].lower()
@@ -1316,6 +1323,19 @@ class WebSocketAPI:
             elif cmd == '/gift':
                 await self.handle_gift_command(user_id, parts, group_id)
             
+            # 推送/缓存管理命令（仅主人）
+            elif cmd == '/push' and len(parts) > 1:
+                if not self.check_permission(user_id, 'master'):
+                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+                    return
+                
+                sub_cmd = parts[1].lower()
+                
+                if sub_cmd == 'delete':
+                    await self.handle_push_delete_command(user_id, group_id)
+                else:
+                    await self.send_reply(user_id, "❌ 未知的子命令，使用 /push delete 清空缓存", group_id)
+            
             # 拉取命令（仅主人）
             elif cmd == '/pull' and len(parts) > 1:
                 if not self.check_permission(user_id, 'master'):
@@ -1345,8 +1365,9 @@ class WebSocketAPI:
                 else:
                     await self.send_reply(user_id, "❌ 未知的子命令，使用 /pull logs /pull message 或 /pull image", group_id)
             
-            else:
-                await self.send_reply(user_id, "未知命令，发送 /help 查看帮助喵~", group_id)
+            # 使用/开头但不是支持的命令，不发送提示信息，直接返回
+            elif content.startswith('/'):
+                return
                 
         except Exception as e:
             logger.error(f"处理会话命令时出错: {e}", exc_info=True)
@@ -1368,7 +1389,7 @@ class WebSocketAPI:
             logger.error(f"撤回消息失败: {e}", exc_info=True)
     
     async def send_reply(self, user_id: str, message: str = "", group_id: str = None,
-                         segments: list = None, add_sticker: bool = False):
+                         segments: list = None, add_sticker: bool = False, emotion: str = 'happy'):
         """发送回复消息（不附加表情包）"""
 
         # 如果提供了自定义段，直接发送，并按需单独附加表情包
@@ -1386,7 +1407,7 @@ class WebSocketAPI:
             await self.send(payload)
             # 仅在允许时随机发送贴纸
             if add_sticker:
-                await self._send_random_sticker(user_id=user_id, group_id=group_id)
+                await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
             return
 
         if group_id:
@@ -1407,7 +1428,7 @@ class WebSocketAPI:
             }
             await self.send(text_reply)
             if add_sticker:
-                await self._send_random_sticker(user_id=user_id, group_id=group_id)
+                await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
         else:
             # 私聊回复：第一条发送文字，表情包单独发送第二条
             text_reply = {
@@ -1419,10 +1440,15 @@ class WebSocketAPI:
             }
             await self.send(text_reply)
             if add_sticker:
-                await self._send_random_sticker(user_id=user_id, group_id=group_id)
+                await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
 
-    async def _send_random_sticker(self, user_id: str, group_id: str = None):
-        """从 stickers 目录随机选取一张表情包，单独发送一条图片消息。"""
+    async def _send_random_sticker(self, user_id: str, group_id: str = None, emotion: str = 'happy'):
+        """根据情绪从表情包目录中随机选取一张表情包，单独发送一条图片消息。
+        
+        表情包命名规则：
+        - 基础格式：{emotion}.png（如 happy.png, angry.png）
+        - 带序号格式：{emotion}{数字}.png（如 happy1.png, happy2.png）
+        """
         try:
             # 概率控制，不是每条消息都发送
             try:
@@ -1431,13 +1457,31 @@ class WebSocketAPI:
                 prob = 0.0
             if prob <= 0 or random.random() >= prob:
                 return
+            
+            # 验证情绪类型，确保安全
+            valid_emotions = ['happy', 'angry', 'sad', 'puzzled', 'laugh', 'scared']
+            if emotion not in valid_emotions:
+                emotion = 'happy'
+            
+            # 表情包目录
             base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images", "stickers")
             if not os.path.isdir(base_dir):
                 return
-            files = [f for f in os.listdir(base_dir) if f.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp"))]
-            if not files:
+            
+            # 匹配以情绪名开头的文件（支持带序号）
+            # 格式：{emotion}.png 或 {emotion}{数字}.png
+            emotion_pattern = re.compile(rf'^{re.escape(emotion)}(\d+)?\.(png|jpg|jpeg|gif|webp)$', re.IGNORECASE)
+            matching_files = []
+            
+            for filename in os.listdir(base_dir):
+                if emotion_pattern.match(filename):
+                    matching_files.append(filename)
+            
+            if not matching_files:
                 return
-            pick = random.choice(files)
+            
+            # 随机选择一个匹配的文件
+            pick = random.choice(matching_files)
             file_path = os.path.join(base_dir, pick)
             # 将图片编码为 base64:// 发送
             with open(file_path, 'rb') as f:
@@ -2235,7 +2279,8 @@ class WebSocketAPI:
 /pull logs [日期] - 拉取日志文件（日期格式：YYYY-MM-DD，不指定则拉取所有）
 /pull message [消息ID] - 拉取指定消息ID的详细信息（仅主人）
 /pull image [文件名] - 根据文件名获取并还原图片（仅主人）
-/cleanup logs [天数] - 清理旧日志内容（默认30天）
+/push delete - 清空缓存消息表和图片表（仅主人）
+/cleanup logs [天数] - 清理旧日志内容（默认14天，即2周，error级别保持不变）
 /sessions clear all - 清除所有会话"""
             
             
@@ -2314,7 +2359,7 @@ class WebSocketAPI:
 /trigger list - 列表
 /trigger config <选项> <开/关> - 配置
 /trigger info - 信息
-/trigger update - 更新群名片"""
+"""
                 
             elif category == 'donate':
                 help_text = """💝 打赏：
@@ -2617,17 +2662,8 @@ class WebSocketAPI:
             trigger_info = self.trigger_config.get_trigger_info()
             await self.send_reply(user_id, trigger_info, group_id)
             
-        elif action == 'update':
-            # 更新机器人群名片
-            if group_id:
-                self.update_bot_card(group_id)
-                current_card = self.get_bot_card(group_id)
-                await self.send_reply(user_id, f"已更新群 {group_id} 的机器人群名片: {current_card}", group_id)
-            else:
-                await self.send_reply(user_id, "此命令仅在群聊中可用", group_id)
-            
         else:
-            await self.send_reply(user_id, "未知操作，使用 add/remove/list/config/info/userid/update", group_id)
+            await self.send_reply(user_id, "未知操作，使用 add/remove/list/config/info/userid", group_id)
     
     async def handle_group_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理群聊统一会话管理命令"""
@@ -4062,6 +4098,28 @@ class WebSocketAPI:
             logger.error(f"拉取图片命令处理失败: {e}", exc_info=True)
             await self.send_reply(user_id, f"❌ 拉取图片失败: {str(e)}", group_id)
     
+    async def handle_push_delete_command(self, user_id: str, group_id: str = None):
+        """处理清空缓存命令（仅主人可用）
+        
+        Args:
+            user_id: 用户ID
+            group_id: 群组ID（可选）
+        """
+        try:
+            # 清空缓存消息表和图片表
+            message_count, image_count = self.db.clear_cache_tables()
+            
+            await self.send_reply(
+                user_id,
+                f"✅ 已清空缓存表\n📊 删除了 {message_count} 条消息缓存，{image_count} 条图片缓存",
+                group_id
+            )
+            logger.info(f"用户 {user_id} 清空了缓存表：消息缓存 {message_count} 条，图片缓存 {image_count} 条")
+            
+        except Exception as e:
+            logger.error(f"清空缓存命令处理失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 清空缓存失败: {str(e)}", group_id)
+    
     async def handle_cleanup_session_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理清理会话命令（通过 /sessions clear 调用）"""
         try:
@@ -4101,8 +4159,8 @@ class WebSocketAPI:
     async def handle_cleanup_logs_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理清理日志命令（仅主人可用）"""
         try:
-            # 解析天数参数，默认30天
-            days = 30
+            # 解析天数参数，默认14天（2周）
+            days = 14
             if len(parts) > 2:
                 try:
                     days = int(parts[2])

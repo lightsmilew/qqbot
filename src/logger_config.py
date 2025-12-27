@@ -10,7 +10,6 @@ from logging.handlers import RotatingFileHandler, TimedRotatingFileHandler
 from logging import Formatter
 import time
 import re
-import shutil
 
 
 class CSTFormatter(Formatter):
@@ -96,31 +95,33 @@ class PreserveMainLogHandler(TimedRotatingFileHandler):
         # 重新打开今天的日期日志文件（创建新文件）
         self.stream = self._open()
         
-        # 清理旧文件（保留 backupCount 个）
-        if self.backupCount > 0:
-            log_dir = os.path.dirname(self.main_log_path)
-            base_name_only = base_name  # 'all'
+        # 清理旧文件（删除2周之前的日志，但保留error级别）
+        from datetime import datetime, timedelta
+        log_dir = os.path.dirname(self.main_log_path)
+        base_name_only = base_name  # 'all'
+        
+        # 只处理 all-YYYY-MM-DD.log 格式的文件（不处理error日志）
+        if base_name_only == 'all':
+            # 计算2周前的日期
+            two_weeks_ago = datetime.now() - timedelta(days=14)
+            threshold_date_str = two_weeks_ago.strftime('%Y-%m-%d')
             
             # 查找所有匹配的文件：all-YYYY-MM-DD.log
             pattern = re.compile(rf'^{re.escape(base_name_only)}-(\d{{4}}-\d{{2}}-\d{{2}})\.log$')
-            dated_files = []
             
             for filename in os.listdir(log_dir):
                 match = pattern.match(filename)
                 if match:
-                    file_path = os.path.join(log_dir, filename)
-                    if os.path.isfile(file_path):
-                        dated_files.append((match.group(1), file_path))  # (日期字符串, 文件路径)
-            
-            # 按日期排序（最新的在前）
-            dated_files.sort(key=lambda x: x[0], reverse=True)
-            
-            # 删除超过 backupCount 的文件
-            for date_str_old, file_path in dated_files[self.backupCount:]:
-                try:
-                    os.remove(file_path)
-                except Exception as e:
-                    print(f"警告：删除旧日志文件失败 {file_path}: {e}")
+                    file_date_str = match.group(1)
+                    # 如果文件日期早于2周前，删除文件
+                    if file_date_str < threshold_date_str:
+                        file_path = os.path.join(log_dir, filename)
+                        if os.path.isfile(file_path):
+                            try:
+                                os.remove(file_path)
+                                print(f"已删除2周前的日志文件: {filename} (日期: {file_date_str})")
+                            except Exception as e:
+                                print(f"警告：删除旧日志文件失败 {file_path}: {e}")
 
 
 def setup_logger(name: str = 'qqbot', log_dir: str = 'logs'):
@@ -176,7 +177,7 @@ def setup_logger(name: str = 'qqbot', log_dir: str = 'logs'):
         all_log_file,
         when='midnight',  # 每天午夜轮转
         interval=1,  # 每1天
-        backupCount=30,  # 保留30天的日志文件
+        backupCount=0,  # 不使用backupCount，改为在轮转时删除2周前的日志
         encoding='utf-8'
     )
     file_handler.setLevel(logging.DEBUG)

@@ -184,14 +184,14 @@ def cleanup_old_records(days: int = 30):
         conn.commit()
     print(f"已清理旧记录：message_cache={removed['message_cache']}, violations={removed['violations']}")
 
-def cleanup_old_logs(days: int = 30, logs_dir: str = "logs"):
+def cleanup_old_logs(days: int = 14, logs_dir: str = "logs"):
     """清理旧日志文件（直接删除指定天数之前的日志文件）
     
     对于按日期轮转的日志文件（如 all-2025-01-21.log），直接删除整个文件。
-    对于按大小轮转的日志文件（如 error-1.log），检查文件内容日期后决定是否删除。
+    对于按大小轮转的日志文件（如 error-1.log），不删除（error级别保持不变）。
     
     Args:
-        days: 清理多少天之前的日志文件
+        days: 清理多少天之前的日志文件（默认：14天，即2周）
         logs_dir: 日志目录路径（默认：logs）
     
     Returns:
@@ -241,27 +241,10 @@ def cleanup_old_logs(days: int = 30, logs_dir: str = "logs"):
                 should_delete = True
         
         # 检查 error-N.log 格式的文件（按大小轮转）
+        # error级别的日志保持不变，不删除
         elif re.match(r'^error-\d+\.log$', filename):
-            # 对于按大小轮转的文件，需要检查文件内容中的日期
-            try:
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    # 只读取前几行来检查日期
-                    first_lines = [f.readline() for _ in range(10)]
-                
-                # 查找第一个有效的日期
-                for line in first_lines:
-                    if not line.strip():
-                        continue
-                    match = date_pattern.match(line.strip())
-                    if match:
-                        file_date_str = match.group(1)
-                        # 如果文件中的日期早于阈值，删除文件
-                        if file_date_str < threshold_date_str:
-                            should_delete = True
-                        break
-            except Exception as e:
-                print(f"⚠️ 读取文件失败 {filename}: {e}，跳过")
-                continue
+            # error日志不删除，跳过
+            continue
         
         # 执行删除
         if should_delete:

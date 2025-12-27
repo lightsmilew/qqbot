@@ -114,28 +114,15 @@ class TriggerConfig:
             self.save_to_config()
     
     
-    def check_at_trigger(self, message_segments: List[Dict], self_id: str, bot_card: str = None) -> bool:
+    def check_at_trigger(self, message_segments: List[Dict], self_id: str) -> bool:
         """检查@触发"""
         if not self.enable_at_trigger:
             return False
             
         for seg in message_segments:
-            # 检查@类型的消息段
+            # 检查@类型的消息段（@必定是 {'type': 'at', 'data': {'qq': 'xxx'}} 格式）
             if seg.get('type') == 'at' and str(seg.get('data', {}).get('qq')) == str(self_id):
                 return True
-            # 检查文本类型的消息段，看是否包含@机器人群名片
-            elif seg.get('type') == 'text':
-                text_content = seg.get('data', {}).get('text', '')
-                # 检查是否包含@机器人群名片的格式
-                if '@' in text_content and bot_card:
-                    # 检查是否包含@机器人群名片的模式
-                    # 匹配@后面跟着机器人群名片的模式
-                    at_pattern = r'@[^\s@]+'
-                    at_matches = re.findall(at_pattern, text_content)
-                    for match in at_matches:
-                        # 如果@的内容包含机器人的实际群名片
-                        if bot_card in match:
-                            return True
         return False
     
     def check_keyword_trigger(self, content: str) -> bool:
@@ -176,10 +163,10 @@ class TriggerConfig:
         self.allowed_user_ids = [uid for uid in self.allowed_user_ids if str(uid) != user_id_str]
         self.save_to_config()
     
-    def should_trigger(self, message_segments: List[Dict], content: str, self_id: str, bot_card: str = None, user_id: str = None) -> Dict[str, bool]:
+    def should_trigger(self, message_segments: List[Dict], content: str, self_id: str, user_id: str = None) -> Dict[str, bool]:
         """检查是否应该触发机器人回复"""
         results = {
-            'at_trigger': self.check_at_trigger(message_segments, self_id, bot_card),
+            'at_trigger': self.check_at_trigger(message_segments, self_id),
             'keyword_trigger': self.check_keyword_trigger(content),
             'command_trigger': self.check_command_trigger(content),
             'user_id_trigger': self.check_user_id_trigger(user_id) if user_id else False

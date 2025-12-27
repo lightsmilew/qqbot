@@ -22,7 +22,6 @@ DOUBAO_IMAGE_MODEL = "doubao-seedream-3-0-t2i-250415"
 MASTER_USER_ID = "1529182157"  # 主人账号ID，可以修改为其他账号
 MASTER_USER_CARD = "浅笑"  # 主人账号群名片
 # 机器人配置
-DEFAULT_BOT_CARD = "小喵"  # 默认群名片
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
 # 人格配置
@@ -30,7 +29,7 @@ AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女�
 DEFAULT_PERSONA = "猫娘"  # 默认人格
 
 # 回复表情包概率（0~1）。用于控制每次文本回复后是否追加随机贴纸
-STICKER_REPLY_PROB = 0.35
+STICKER_REPLY_PROB = 0.4
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
@@ -76,5 +75,6 @@ EMAIL_SMTP_PORT = 465  # SMTP端口
 EMAIL_SENDER_NAME = '小喵的邮件🐾'  # 发件人名称
 
 # Web服务器配置
+ENABLE_WEB_SERVER = False  # 是否启用Web服务器
 WEB_PORT = 5000  # Web服务器端口
 WEB_HOST = '0.0.0.0'  # Web服务器监听地址

@@ -1268,6 +1268,31 @@ class DatabaseManager:
             cursor.execute('DELETE FROM message_cache WHERE message_id = ?', (message_id,))
             conn.commit()
 
+    def clear_cache_tables(self) -> tuple:
+        """清空缓存消息表和图片表
+        
+        Returns:
+            tuple: (消息缓存删除数量, 图片缓存删除数量)
+        """
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                # 获取删除前的数量
+                cursor.execute('SELECT COUNT(*) FROM message_cache')
+                message_count = cursor.fetchone()[0]
+                cursor.execute('SELECT COUNT(*) FROM image_cache')
+                image_count = cursor.fetchone()[0]
+                
+                # 清空表
+                cursor.execute('DELETE FROM message_cache')
+                cursor.execute('DELETE FROM image_cache')
+                conn.commit()
+                
+                return (message_count, image_count)
+        except Exception as e:
+            logger.error(f"清空缓存表失败: {e}", exc_info=True)
+            return (0, 0)
+
     def clear_group_conversation_history(self, group_id: str) -> bool:
         """清除指定群聊的统一会话历史（删除 messages 表中对应记录）。"""
         try:

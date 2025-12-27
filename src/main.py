@@ -50,7 +50,7 @@ def create_message_handler(ws_api_instance):
                 except Exception as e:
                     logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
             asyncio.create_task(handle_group())
-        #print("收到消息：", data)
+        print("收到消息：", data)
     
     return handle_web_message
 
@@ -58,15 +58,24 @@ if __name__ == "__main__":
     logger.info(f"🤖 启动QQ机器人...")
     logger.info(f"📡 WebSocket URI: {WEBSOCKET_URI}")
     logger.info(f"👑 主人账号: {MASTER_USER_ID}")
-    logger.info(f"🎭 默认群名片: {DEFAULT_BOT_CARD}")
     logger.info(f"💬 群聊统一会话: {'启用' if ENABLE_GROUP_CONVERSATION else '禁用'}")
     
     # 启动Web服务器（在单独线程中运行）
     try:
-        import web_server
-        web_server_thread = threading.Thread(target=web_server.run_web_server, daemon=True)
-        web_server_thread.start()
-        logger.info("✅ Web服务器已启动")
+        # 检查是否启用Web服务器（从config导入）
+        try:
+            enable_web_server = ENABLE_WEB_SERVER
+        except NameError:
+            # 如果配置不存在，默认启用
+            enable_web_server = True
+        
+        if enable_web_server:
+            import web_server
+            web_server_thread = threading.Thread(target=web_server.run_web_server, daemon=True)
+            web_server_thread.start()
+            logger.info("✅ Web服务器已启动")
+        else:
+            logger.info("ℹ️ Web服务器已禁用（ENABLE_WEB_SERVER=False）")
     except Exception as e:
         logger.error(f"❌ Web服务器启动失败: {e}", exc_info=True)
        

@@ -1,7 +1,7 @@
 import requests
 import json
 from logger_config import get_logger
-from config import MAX_CONTEXT_LENGTH, HTTP_URL, DEFAULT_BOT_CARD
+from config import MAX_CONTEXT_LENGTH, HTTP_URL
 # 获取日志记录器
 logger = get_logger('http_api')
 
@@ -39,30 +39,6 @@ def get_group_msg_history(group_id, message_seq=0, count=MAX_CONTEXT_LENGTH, rev
         logger.error(f"获取群消息历史失败: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
 
-def get_bot_card(group_id, user_id=3826354253, no_cache=True):
-    """获取机器人的群名片"""
-    url = f"{HTTP_URL}/get_group_member_info"
-    payload = json.dumps({
-       "group_id": group_id,
-       "user_id": user_id,
-       "no_cache": no_cache
-    })
-    headers = {
-       'Content-Type': 'application/json'
-    }
-    try:
-        response = requests.request("POST", url, headers=headers, data=payload)
-        result = response.json()
-        if result.get('status') == 'ok':
-            return result.get('data', {}).get('card') or result.get('data', {}).get('nickname') or '智能体'
-        else:
-            error_msg = result.get('message', result.get('msg', '获取机器人群名片失败'))
-            logger.warning(f"获取机器人群名片失败: {result}")
-            return {"status": "error", "message": error_msg}
-    except Exception as e:
-        logger.error(f"获取机器人群名片时出错: {e}", exc_info=True)
-        return {"status": "error", "message": str(e)}
-
 def get_group_list(no_cache=False):
     """获取群列表"""
     url = f"{HTTP_URL}/get_group_list"
@@ -85,54 +61,6 @@ def get_group_list(no_cache=False):
     except Exception as e:
         logger.error(f"获取群列表时出错: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
-
-def initialize_group_cards():
-    """初始化所有群的群名片"""
-    try:
-        # 获取群列表
-        groups = get_group_list(no_cache=False)
-        
-        # 如果获取群列表失败（返回错误格式），返回空字典
-        if isinstance(groups, dict) and groups.get('status') == 'error':
-            error_msg = groups.get('message', '获取群列表失败')
-            logger.error(f"❌ 初始化群名片失败: {error_msg}")
-            return {}
-        
-        if not groups:
-            logger.warning("⚠️ 群列表为空，可能机器人还没有加入任何群组")
-            return {}
-        
-        group_cards = {}
-        success_count = 0
-        fail_count = 0
-        
-        for group in groups:
-            group_id = str(group.get('group_id', ''))
-            group_name = group.get('group_name', '未知')
-            
-            if group_id:
-                try:
-                    # 获取该群的机器人群名片
-                    card = get_bot_card(group_id)
-                    # 检查是否是错误返回
-                    if isinstance(card, dict) and card.get('status') == 'error':
-                        error_msg = card.get('message', '未知错误')
-                        logger.warning(f"⚠️ 获取群名片失败，群ID: {group_id} ({group_name}), 错误: {error_msg}")
-                        group_cards[group_id] = DEFAULT_BOT_CARD
-                        fail_count += 1
-                    else:
-                        group_cards[group_id] = card
-                        logger.debug(f"✅ 群 {group_id} ({group_name}): {card}")
-                        success_count += 1
-                except Exception as e:
-                    logger.error(f"❌ 初始化群名片异常，群ID: {group_id} ({group_name}), 错误: {e}", exc_info=True)
-                    group_cards[group_id] = DEFAULT_BOT_CARD
-                    fail_count += 1
-        
-        return group_cards
-    except Exception as e:
-        logger.error(f"❌ 初始化群名片时发生异常: {e}", exc_info=True)
-        return {}
 
 def get_group_member_info(group_id, user_id, no_cache=True):
     """获取群成员信息"""

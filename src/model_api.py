@@ -1,6 +1,7 @@
 from openai import OpenAI
 from openai import BadRequestError
 from typing import List, Dict, Optional
+import re
 from datetime import datetime, timezone, timedelta
 from logger_config import get_logger
 from config import MAX_CONTEXT_LENGTH
@@ -159,16 +160,17 @@ class MODELAPI:
         # 替换硬编码的"浅笑"为配置值
         return prompt.replace("浅笑", MASTER_USER_CARD)
     
-    def send_message_with_context(self, message: str, context: List[Dict]) -> str:
+    def send_message_with_context(self, message: str, context: List[Dict], current_message_id: str = None) -> str:
         """
         发送带上下文的消息
         
         Args:
             message: 当前用户消息
             context: 历史对话上下文
+            current_message_id: 当前消息ID（用于判断是否显示回复方式选项，可选）
         
         Returns:
-            AI回复内容
+            AI回复内容（格式：内容|情绪|回复方式）
         """
         try:
             # 构建消息历史
@@ -179,7 +181,12 @@ class MODELAPI:
             
             # 添加当前日期到系统提示词
             current_date = get_current_date_str()
-            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}"
+            # 添加情绪返回要求和回复方式要求
+            emotion_instruction = "\n\n【情绪标识要求】\n在每次回复的末尾，请以 [EMOTION: 情绪类型] 的格式标注当前回复的情绪。可选的情绪类型包括：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）。根据你的回复内容和语气选择最合适的情绪类型。"
+            reply_method_instruction = ""
+            if current_message_id:
+                reply_method_instruction = f"\n\n【回复方式要求】\n在回复的末尾，请以 [REPLY_METHOD: at] 或 [REPLY_METHOD: reply] 的格式标注回复方式。\n- 使用at方式：适合一般回复，会@用户\n- 使用reply方式：适合回复特定消息，会显示为回复该消息"
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}"
             
             messages.append({"role": "system", "content": system_prompt})
             
@@ -195,7 +202,9 @@ class MODELAPI:
                 model="deepseek-chat",  # 使用文本模型
                 messages=messages
             )
-            return response.choices[0].message.content
+            raw_content = response.choices[0].message.content
+            # 解析情绪和内容
+            return self._parse_emotion_from_response(raw_content)
         except Exception as e:
             logger.error(f"发送带上下文的消息失败: {e}", exc_info=True)
             return "抱歉，我现在有点忙，请稍后再试喵~"
@@ -230,7 +239,7 @@ class MODELAPI:
             return []
     
     def send_message_with_session(self, message: str, session_messages: List[Dict],
-                                max_context: int = MAX_CONTEXT_LENGTH) -> str:
+                                max_context: int = MAX_CONTEXT_LENGTH, current_message_id: str = None) -> str:
         """
         使用会话历史发送消息
         
@@ -247,7 +256,7 @@ class MODELAPI:
             context = self.build_conversation_context(session_messages, max_context)
             
             # 发送带上下文的消息
-            return self.send_message_with_context(message, context)
+            return self.send_message_with_context(message, context, current_message_id=current_message_id)
         except Exception as e:
             logger.error(f"使用会话历史发送消息失败: {e}", exc_info=True)
             return "抱歉，我现在有点忙，请稍后再试喵~"
@@ -330,7 +339,54 @@ class MODELAPI:
             logger.error(f"获取当前人格失败: {e}", exc_info=True)
             return "猫娘"
     
-    def analyze_images(self, image_urls, text: str = "", context: List[Dict] = None) -> str:
+    def _parse_emotion_from_response(self, raw_content: str) -> str:
+        """
+        从模型回复中解析情绪标识和回复方式，返回格式：内容|情绪|回复方式
+        
+        Args:
+            raw_content: 原始回复内容
+            
+        Returns:
+            格式化的字符串：实际内容|情绪类型|回复方式
+            回复方式：'at' 或 'reply'
+        """
+        if not raw_content:
+            return raw_content
+        
+        # 初始化默认值
+        emotion = 'happy'
+        reply_method = 'at'
+        
+        # 匹配 [EMOTION: 情绪类型] 格式
+        emotion_pattern = r'\[EMOTION:\s*(\w+)\]\s*'
+        emotion_match = re.search(emotion_pattern, raw_content, re.IGNORECASE)
+        if emotion_match:
+            emotion = emotion_match.group(1).lower()
+            # 验证情绪类型是否合法
+            valid_emotions = ['happy', 'angry', 'sad', 'puzzled', 'laugh', 'scared']
+            if emotion not in valid_emotions:
+                emotion = 'happy'  # 默认情绪
+            # 移除情绪标识
+            raw_content = re.sub(emotion_pattern, '', raw_content)
+        
+        # 匹配 [REPLY_METHOD: at] 或 [REPLY_METHOD: reply] 格式
+        reply_method_pattern = r'\[REPLY_METHOD:\s*(\w+)\]\s*'
+        reply_method_match = re.search(reply_method_pattern, raw_content, re.IGNORECASE)
+        if reply_method_match:
+            method = reply_method_match.group(1).lower()
+            if method == 'reply':
+                reply_method = 'reply'
+            elif method == '@' or method == 'at':
+                reply_method = 'at'
+            # 移除回复方式标识
+            raw_content = re.sub(reply_method_pattern, '', raw_content)
+        
+        # 移除所有标识后，只保留实际内容
+        content = raw_content.strip()
+        
+        return f"{content}|{emotion}|{reply_method}"
+    
+    def analyze_images(self, image_urls, text: str = "", context: List[Dict] = None, current_message_id: str = None) -> str:
         """
         使用豆包API进行图片识别和分析（识图功能）
         支持单张或多张图片，单张图片可直接传入字符串URL
@@ -339,6 +395,7 @@ class MODELAPI:
             image_urls: 图片URL（字符串）或图片URL列表（可多张）
             text: 用户提问文本
             context: 历史对话上下文（可选）
+            current_message_id: 当前消息ID（用于回复方式选择，可选）
         
         Returns:
             AI回复内容
@@ -364,7 +421,12 @@ class MODELAPI:
             
             # 添加当前日期到系统提示词
             current_date = get_current_date_str()
-            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}"
+            # 添加情绪返回要求和回复方式要求
+            emotion_instruction = "\n\n【情绪标识要求】\n在每次回复的末尾，请以 [EMOTION: 情绪类型] 的格式标注当前回复的情绪。可选的情绪类型包括：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）。根据你的回复内容和语气选择最合适的情绪类型。"
+            reply_method_instruction = ""
+            if current_message_id:
+                reply_method_instruction = f"\n\n【回复方式要求】\n在回复的末尾，请以 [REPLY_METHOD: at] 或 [REPLY_METHOD: reply] 的格式标注回复方式。\n- 使用at方式：适合一般回复，会@用户\n- 使用reply方式：适合回复特定消息，会显示为回复该消息"
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}"
             
             messages.append({"role": "system", "content": system_prompt})
             
@@ -411,13 +473,15 @@ class MODELAPI:
                 messages=messages
             )
             
-            return response.choices[0].message.content
+            raw_content = response.choices[0].message.content
+            # 解析情绪和内容
+            return self._parse_emotion_from_response(raw_content)
         except Exception as e:
             logger.error(f"识图API调用失败: {e}", exc_info=True)
             return "抱歉，图片识别功能暂时无法使用，请稍后再试喵~"
     
     def analyze_images_with_session(self, image_urls, session_messages: List[Dict],
-                                    text: str = "", max_context: int = 10) -> str:
+                                    text: str = "", max_context: int = 10, current_message_id: str = None) -> str:
         """
         使用会话历史进行图片识别和分析
         支持单张或多张图片，单张图片可直接传入字符串URL
@@ -427,6 +491,7 @@ class MODELAPI:
             session_messages: 会话消息历史
             text: 用户提问文本
             max_context: 最大上下文消息数量
+            current_message_id: 当前消息ID（用于回复方式选择，可选）
         
         Returns:
             AI回复内容
@@ -436,7 +501,7 @@ class MODELAPI:
             context = self.build_conversation_context(session_messages, max_context)
             
             # 调用带上下文的识图方法
-            return self.analyze_images(image_urls, text, context)
+            return self.analyze_images(image_urls, text, context, current_message_id=current_message_id)
         except Exception as e:
             logger.error(f"使用会话历史识图失败: {e}", exc_info=True)
             return "抱歉，图片识别功能暂时无法使用，请稍后再试喵~"
