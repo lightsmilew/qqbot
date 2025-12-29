@@ -277,12 +277,14 @@ def get_songmid(song_name: str):
     Returns:
         songmid 字符串，如果失败返回 None
     """
+    from config import ACCOUNT_COOKIE
     # 设置通用 headers（模拟浏览器）
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Referer": "https://y.qq.com/",
         "Origin": "https://y.qq.com",
-        "Accept": "application/json"
+        "Accept": "application/json",
+        "Cookie": ACCOUNT_COOKIE
     }
     
     search_url = f"https://i.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key={urllib.parse.quote(song_name)}"

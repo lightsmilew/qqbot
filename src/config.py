@@ -78,3 +78,6 @@ EMAIL_SENDER_NAME = '小喵的邮件🐾'  # 发件人名称
 ENABLE_WEB_SERVER = False  # 是否启用Web服务器
 WEB_PORT = 5000  # Web服务器端口
 WEB_HOST = '0.0.0.0'  # Web服务器监听地址
+
+# 音乐配置
+ACCOUNT_COOKIE = "wxunionid=; qm_keyst=Q_H_L_63k3N__-S9D-tYuLgicXg1l1PVsxW-mJVg6-F6yBpcVCDGcHAd0uDEQuyd2SBDMPLTrWvHO7coYq3k1fCy4taUMiwBTRl7w; ts_uid=7957304975; psrf_qqunionid=18C9A995483F7391305D381921C6B770; tmeLoginType=2; uin=3826354253; psrf_qqrefresh_token=CDEF6AC7FC616F164E8F6CDB065736E4; wxrefresh_token=; psrf_qqaccess_token=BD7A82F3EAE891A09105D9F597BC4AC5; wxopenid=; login_type=1; qqmusic_key=Q_H_L_63k3N__-S9D-tYuLgicXg1l1PVsxW-mJVg6-F6yBpcVCDGcHAd0uDEQuyd2SBDMPLTrWvHO7coYq3k1fCy4taUMiwBTRl7w; fqm_sessionid=d666bc3c-f050-42e5-9461-48dde0567eb0; psrf_musickey_createtime=1766993753; ts_last=y.qq.com/; ptcz=50b9b0f4c6232ae1c22989e9d1a117727a4398d715d7cf5f25c64f074ba87d55; psrf_access_token_expiresAt=1772177753; pgv_info=ssid=s1290189182; RK=gyFVdcyqly; _qpsvr_localtk=0.9894000463052157; pgv_pvid=2642038652; euin=oicA7wok7e-koz**; music_ignore_pskey=202306271436Hn@vBj; psrf_qqopenid=D63C573E578C2DC3B0B581DEFBF5171F; fqm_pvqid=b7cd46a9-1f30-4602-b2d4-ec35ac747bbd"
