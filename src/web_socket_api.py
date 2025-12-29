@@ -925,21 +925,6 @@ class WebSocketAPI:
                     self.self_muted = False
                     await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
 
-            elif cmd == '/cleanup':
-                # 清理命令统一入口
-                if len(parts) < 2:
-                    await self.send_reply(user_id, "用法：/cleanup logs [天数]\n示例：/cleanup logs 14（默认14天，即2周）", group_id)
-                    return
-                
-                sub_cmd = parts[1].lower()
-                if sub_cmd == 'logs':
-                    if not self.check_permission(user_id, 'master'):
-                        await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                        return
-                    await self.handle_cleanup_logs_command(user_id, parts, group_id)
-                else:
-                    await self.send_reply(user_id, "用法：/cleanup logs [天数]", group_id)
-                    
             elif cmd == '/sessions':
                 # 支持子命令：/sessions [clear [all] | new]
                 if len(parts) > 1:
@@ -1335,10 +1320,20 @@ class WebSocketAPI:
                 
                 sub_cmd = parts[1].lower()
                 
-                if sub_cmd == 'delete':
-                    await self.handle_push_delete_command(user_id, group_id)
+                if sub_cmd == 'delete' and len(parts) > 2:
+                    delete_type = parts[2].lower()
+                    if delete_type == 'cache':
+                        await self.handle_push_delete_command(user_id, group_id)
+                    elif delete_type == 'logs':
+                        await self.handle_cleanup_logs_command(user_id, parts, group_id)
+                    else:
+                        await self.send_reply(user_id, "❌ 未知的删除类型，使用 /push delete cache 清空缓存 或 /push delete logs [天数] 清理日志", group_id)
+                elif sub_cmd == 'delete':
+                    await self.send_reply(user_id, "❌ 请指定删除类型：/push delete cache 或 /push delete logs [天数]", group_id)
+                elif sub_cmd == 'cookie':
+                    await self.handle_push_cookie_command(user_id, parts, group_id)
                 else:
-                    await self.send_reply(user_id, "❌ 未知的子命令，使用 /push delete 清空缓存", group_id)
+                    await self.send_reply(user_id, "❌ 未知的子命令，使用 /push delete cache 清空缓存、/push delete logs [天数] 清理日志 或 /push cookie <cookie值> 更新Cookie", group_id)
             
             # 拉取命令（仅主人）
             elif cmd == '/pull' and len(parts) > 1:
@@ -2291,8 +2286,9 @@ class WebSocketAPI:
 /pull logs [日期] - 拉取日志文件（日期格式：YYYY-MM-DD，不指定则拉取所有）
 /pull message [消息ID] - 拉取指定消息ID的详细信息（仅主人）
 /pull image [文件名] - 根据文件名获取并还原图片（仅主人）
-/push delete - 清空缓存消息表和图片表（仅主人）
-/cleanup logs [天数] - 清理旧日志内容（默认14天，即2周，error级别保持不变）
+/push delete cache - 清空缓存消息表和图片表（仅主人）
+/push delete logs [天数] - 清理旧日志内容（默认14天，即2周，error级别保持不变）（仅主人）
+/push cookie <cookie值> - 更新ACCOUNT_COOKIE配置（仅主人）
 /sessions clear all - 清除所有会话"""
             
             
@@ -4218,6 +4214,83 @@ class WebSocketAPI:
             logger.error(f"清空缓存命令处理失败: {e}", exc_info=True)
             await self.send_reply(user_id, f"❌ 清空缓存失败: {str(e)}", group_id)
     
+    async def handle_push_cookie_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理更新Cookie命令（仅主人可用）
+        
+        Args:
+            user_id: 用户ID
+            parts: 命令参数列表
+            group_id: 群组ID（可选）
+        """
+        try:
+            if len(parts) < 3:
+                await self.send_reply(
+                    user_id,
+                    "使用方法：/push cookie <cookie值>\n示例：/push cookie wxunionid=xxx; qm_keyst=xxx; ...",
+                    group_id
+                )
+                return
+            
+            # 获取cookie值（从第三个参数开始，用空格连接）
+            cookie_value = ' '.join(parts[2:]).strip()
+            if not cookie_value:
+                await self.send_reply(user_id, "❌ Cookie值不能为空", group_id)
+                return
+            
+            # 更新config.py中的ACCOUNT_COOKIE
+            config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.py')
+            
+            try:
+                # 读取config.py文件
+                with open(config_path, 'r', encoding='utf-8') as f:
+                    lines = f.readlines()
+                
+                # 逐行处理，保留注释和格式
+                new_lines = []
+                updated = False
+                for line in lines:
+                    # 更新ACCOUNT_COOKIE（保留注释）
+                    if line.strip().startswith('ACCOUNT_COOKIE'):
+                        # 保留注释
+                        comment_match = re.search(r'#.*$', line)
+                        comment = comment_match.group(0) if comment_match else ''
+                        # 转义cookie值中的引号
+                        escaped_cookie = cookie_value.replace('"', '\\"')
+                        new_lines.append(f'ACCOUNT_COOKIE = "{escaped_cookie}"{comment}\n')
+                        updated = True
+                    else:
+                        # 保留其他行不变
+                        new_lines.append(line)
+                
+                if not updated:
+                    # 如果没有找到ACCOUNT_COOKIE行，在文件末尾添加
+                    escaped_cookie = cookie_value.replace('"', '\\"')
+                    new_lines.append(f'\n# 音乐配置\nACCOUNT_COOKIE = "{escaped_cookie}"\n')
+                
+                # 写入文件
+                with open(config_path, 'w', encoding='utf-8') as f:
+                    f.writelines(new_lines)
+                
+                # 重新加载config模块以应用新配置
+                import importlib
+                import config
+                importlib.reload(config)
+                
+                await self.send_reply(
+                    user_id,
+                    "✅ 已更新ACCOUNT_COOKIE配置\n💡 新配置将在下次重启后生效，或重新导入config模块后生效",
+                    group_id
+                )
+                logger.info(f"用户 {user_id} 更新了ACCOUNT_COOKIE配置")
+                
+            except Exception as e:
+                logger.error(f"更新Cookie配置失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 更新Cookie配置失败: {str(e)}", group_id)
+                
+        except Exception as e:
+            logger.error(f"处理更新Cookie命令失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 处理失败: {str(e)}", group_id)
+    
     async def handle_cleanup_session_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理清理会话命令（通过 /sessions clear 调用）"""
         try:
@@ -4266,7 +4339,7 @@ class WebSocketAPI:
                         await self.send_reply(user_id, "❌ 清理天数必须大于0", group_id)
                         return
                 except ValueError:
-                    await self.send_reply(user_id, "❌ 清理天数必须是数字，用法：/cleanup logs [天数]", group_id)
+                    await self.send_reply(user_id, "❌ 清理天数必须是数字，用法：/push delete logs [天数]", group_id)
                     return
             
             # 导入清理日志函数

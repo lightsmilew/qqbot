@@ -6,6 +6,7 @@ import json
 import urllib.parse
 import requests
 from typing import List, Tuple, Optional
+from config import ACCOUNT_COOKIE
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from logger_config import get_logger
@@ -277,7 +278,6 @@ def get_songmid(song_name: str):
     Returns:
         songmid 字符串，如果失败返回 None
     """
-    from config import ACCOUNT_COOKIE
     # 设置通用 headers（模拟浏览器）
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -320,7 +320,8 @@ def get_play_url(songmid: str):
         "Referer": "https://y.qq.com/",
         "Origin": "https://y.qq.com",
         "Accept": "application/json",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        "Cookie": ACCOUNT_COOKIE
     }
 
     payload = {
