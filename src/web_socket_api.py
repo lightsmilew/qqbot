@@ -2409,11 +2409,7 @@ class WebSocketAPI:
 
 示例：
 /music 稻香
-/music 周杰伦 青花瓷
-
-💡 提示：
-- 链接有效期通常为 24 小时
-- 部分歌曲可能只有 30 秒试听（版权限制）"""
+/music 周杰伦 青花瓷"""
                 
             elif category == 'group':
                 help_text = """👥 群聊管理（仅主人）：
@@ -3308,19 +3304,19 @@ class WebSocketAPI:
                 return
             
             # 发送搜索中的提示
-            await self.send_reply(user_id, f"小喵全力搜索中...", group_id)
+            await self.send_reply(user_id, f" 小喵全力搜索中...", group_id)
             
             # 使用异步方式搜索歌曲并获取 songmid（不阻塞其他消息处理）
             loop = asyncio.get_event_loop()
             songmid = await loop.run_in_executor(None, tl.get_songmid, song_name)
             if not songmid:
-                await self.send_reply(user_id, f"搜索失败(内部错误)", group_id)
+                await self.send_reply(user_id, f"未找到相关歌曲哦~", group_id)
                 return
             
             # 使用异步方式获取播放链接（不阻塞其他消息处理）
             play_url = await loop.run_in_executor(None, tl.get_play_url, songmid)
             if not play_url:
-                await self.send_reply(user_id, f"该歌曲版权受限，小喵也无能为力哦~", group_id)
+                await self.send_reply(user_id, f"该歌曲版权受限，小喵也无能为力~", group_id)
                 return
             
             # 发送语音消息
@@ -3403,9 +3399,9 @@ class WebSocketAPI:
 
 示例：
   /gift help                  # 查看如何获取URL
-  /gift bind http://meishi.wechat.123u.com/meishi/index?openid=1529182125 主账号
+  /gift bind http://meishi.wechat.123u.com/meishi/index?openid=******** 主账号
   /gift list                  # 查看绑定列表（会显示编号）
-  /gift claim http://meishi.wechat.123u.com/meishi/gift?openid=1529182125
+  /gift claim http://meishi.wechat.123u.com/meishi/gift?openid=********
   /gift claimall              # 批量领取自己的所有礼包
   /gift unbind 1              # 根据编号解绑
   /gift unbind 1-5            # 批量解绑编号1到5
