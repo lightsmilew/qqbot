@@ -3310,14 +3310,15 @@ class WebSocketAPI:
             # 发送搜索中的提示
             await self.send_reply(user_id, f"小喵全力搜索中...", group_id)
             
-            # 搜索歌曲并获取 songmid
-            songmid = tl.get_songmid(song_name)
+            # 使用异步方式搜索歌曲并获取 songmid（不阻塞其他消息处理）
+            loop = asyncio.get_event_loop()
+            songmid = await loop.run_in_executor(None, tl.get_songmid, song_name)
             if not songmid:
                 await self.send_reply(user_id, f"搜索失败(内部错误)", group_id)
                 return
             
-            # 获取播放链接
-            play_url = tl.get_play_url(songmid)
+            # 使用异步方式获取播放链接（不阻塞其他消息处理）
+            play_url = await loop.run_in_executor(None, tl.get_play_url, songmid)
             if not play_url:
                 await self.send_reply(user_id, f"该歌曲版权受限，小喵也无能为力哦~", group_id)
                 return
