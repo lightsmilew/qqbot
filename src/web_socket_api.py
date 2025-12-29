@@ -1323,6 +1323,10 @@ class WebSocketAPI:
             elif cmd == '/gift':
                 await self.handle_gift_command(user_id, parts, group_id)
             
+            # 音乐命令
+            elif cmd == '/music':
+                await self.handle_music_command(user_id, parts, group_id)
+            
             # 推送/缓存管理命令（仅主人）
             elif cmd == '/push' and len(parts) > 1:
                 if not self.check_permission(user_id, 'master'):
@@ -1366,7 +1370,7 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "❌ 未知的子命令，使用 /pull logs /pull message 或 /pull image", group_id)
             
             # 使用/开头但不是支持的命令，不发送提示信息，直接返回
-            elif content.startswith('/'):
+            elif command.startswith('/'):
                 return
                 
         except Exception as e:
@@ -1567,6 +1571,13 @@ class WebSocketAPI:
             
             # 检查是否是戳机器人（target_id 是机器人自己）
             if target_id and str(target_id) == str(self_id):
+                # 发送点赞给戳自己的用户
+                like_result = http_api.send_like(str(user_id), times=10)
+                if like_result.get('status') == 'ok':
+                    logger.info(f"点赞: 用户{user_id}")
+                else:
+                    logger.warning(f"点赞失败: {like_result}")
+                
                 # 如果是群聊戳一戳，需要 group_id
                 if group_id:
                     # 戳回去
@@ -2250,6 +2261,7 @@ class WebSocketAPI:
 /stats - 查看会话统计
 /draw <提示词> - 生成图片
 /gift - 礼包管理
+/music <歌名> - 搜索并发送音乐
 /summary [群号] [条数] - 群聊消息总结"""
             
             if is_admin:
@@ -2394,6 +2406,19 @@ class WebSocketAPI:
 /gift alllist - 所有用户列表
 /gift delete <url> - 删除绑定"""
                 
+            elif category == 'music':
+                help_text = """🎵 音乐搜索：
+                
+/music <歌名> - 搜索并发送音乐
+
+示例：
+/music 稻香
+/music 周杰伦 青花瓷
+
+💡 提示：
+- 链接有效期通常为 24 小时
+- 部分歌曲可能只有 30 秒试听（版权限制）"""
+                
             elif category == 'group':
                 help_text = """👥 群聊管理（仅主人）：
 
@@ -2495,7 +2520,7 @@ class WebSocketAPI:
 /summary /gsearch /recall /violations
 
 💝 功能命令：
-/draw /donate /gift
+/draw /donate /gift /music
 
 👤 用户管理（主人）：
 /manager /friend
@@ -2520,7 +2545,7 @@ class WebSocketAPI:
 /summary /gsearch /recall /violations
 
 💝 功能命令：
-/draw /donate /gift
+/draw /donate /gift /music
 
 使用 /help <分类> 查看详情"""
                 else:
@@ -2533,7 +2558,7 @@ class WebSocketAPI:
 /summary /gsearch
 
 💝 功能命令：
-/draw /donate /gift
+/draw /donate /gift /music
 
 使用 /help <分类> 查看详情"""
                 
@@ -3273,6 +3298,79 @@ class WebSocketAPI:
         except Exception as e:
             logger.error(f"处理好友审批命令时出错: {e}", exc_info=True)
             await self.send_reply(user_id, "❌ 处理命令时出错，请稍后再试", group_id)
+    
+    async def handle_music_command(self, user_id: str, parts: List[str], group_id: str = None):
+        """处理音乐命令"""
+        try:
+            if len(parts) < 2:
+                await self.send_reply(user_id, "使用方法：/music <歌名>\n示例：/music 稻香", group_id)
+                return
+            
+            song_name = ' '.join(parts[1:]).strip()
+            if not song_name:
+                await self.send_reply(user_id, "❌ 请输入歌曲名称", group_id)
+                return
+            
+            # 发送搜索中的提示
+            await self.send_reply(user_id, f"小喵全力搜索中...", group_id)
+            
+            # 搜索歌曲并获取 songmid
+            songmid = tl.get_songmid(song_name)
+            if not songmid:
+                await self.send_reply(user_id, f"搜索失败(内部错误)", group_id)
+                return
+            
+            # 获取播放链接
+            play_url = tl.get_play_url(songmid)
+            if not play_url:
+                await self.send_reply(user_id, f"该歌曲版权受限，小喵也无能为力哦~", group_id)
+                return
+            
+            # 发送语音消息
+            await self.send_record(user_id, play_url, group_id)
+            
+        except Exception as e:
+            logger.error(f"处理音乐命令失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 处理失败：{str(e)}", group_id)
+    
+    async def send_record(self, user_id: str, file_url: str, group_id: str = None):
+        """发送语音消息
+        
+        Args:
+            user_id: 用户ID
+            file_url: 文件URL（可以是本地路径 file:// 或网络URL http://）
+            group_id: 群ID（如果为None则发送私聊）
+        """
+        try:
+            record_segment = [{
+                "type": "record",
+                "data": {
+                    "file": file_url
+                }
+            }]
+            
+            if group_id:
+                payload = {
+                    "action": "send_group_msg",
+                    "params": {
+                        "group_id": group_id,
+                        "message": record_segment
+                    }
+                }
+            else:
+                payload = {
+                    "action": "send_private_msg",
+                    "params": {
+                        "user_id": user_id,
+                        "message": record_segment
+                    }
+                }
+            
+            await self.send(payload)
+            logger.info(f"发送语音消息成功: {file_url} (目标: {'群' + str(group_id) if group_id else '私聊' + str(user_id)})")
+        except Exception as e:
+            logger.error(f"发送语音消息失败: {e}", exc_info=True)
+            raise
     
     async def handle_gift_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理领取礼包命令"""

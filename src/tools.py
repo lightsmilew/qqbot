@@ -2,8 +2,14 @@ import re
 import sys
 import os
 import base64
+import json
+import urllib.parse
+import requests
 from typing import List, Tuple, Optional
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+from logger_config import get_logger
+logger = get_logger('tools')
 
 def extract_group_messages_for_summary(history_response):
     messages = history_response.get('data', {}).get('messages', [])
@@ -261,3 +267,94 @@ def get_original_message_content(message_id: str) -> Tuple[Optional[str], List[s
         return None, []
     except Exception:
         return None, []
+
+def get_songmid(song_name: str):
+    """搜索歌曲并获取 songmid
+    
+    Args:
+        song_name: 歌曲名称
+    
+    Returns:
+        songmid 字符串，如果失败返回 None
+    """
+    # 设置通用 headers（模拟浏览器）
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://y.qq.com/",
+        "Origin": "https://y.qq.com",
+        "Accept": "application/json"
+    }
+    
+    search_url = f"https://i.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key={urllib.parse.quote(song_name)}"
+    try:
+        response = requests.get(search_url, headers=headers, timeout=10)
+        data = response.json()
+        if 'data' in data and 'song' in data['data'] and data['data']['song']['itemlist']:
+            songmid = data['data']['song']['itemlist'][0]['mid']
+            logger.info(f"找到歌曲，songmid: {songmid}")
+            return songmid
+        else:
+            logger.warning(f"未找到相关歌曲: {song_name}")
+            return None
+    except Exception as e:
+        logger.error(f"搜索歌曲失败: {e}", exc_info=True)
+        return None
+
+def get_play_url(songmid: str):
+    """获取歌曲播放链接
+    
+    Args:
+        songmid: 歌曲ID
+    
+    Returns:
+        播放链接URL，如果失败返回 None
+    """
+    if not songmid:
+        return None
+
+    # 设置通用 headers（模拟浏览器）
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Referer": "https://y.qq.com/",
+        "Origin": "https://y.qq.com",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+    }
+
+    payload = {
+        "comm": {"uin": 0, "format": "json", "ct": 24, "cv": 1},
+        "req_0": {
+            "module": "vkey.GetVkeyServer",
+            "method": "CgiGetVkey",
+            "param": {
+                "guid": "10000",
+                "songmid": [songmid],
+                "songtype": [0],
+                "uin": "0",
+                "loginflag": 1,
+                "platform": "20"
+            }
+        }
+    }
+
+    url = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+    try:
+        response = requests.post(url, data=json.dumps(payload), headers=headers, timeout=10)
+        data = response.json()
+
+        if data.get('code') == 0:
+            purl = data['req_0']['data']['midurlinfo'][0].get('purl')
+            if purl:
+                # 使用官方域名拼接（ws.stream.qqmusic.qq.com 更稳定）
+                play_url = f"https://ws.stream.qqmusic.qq.com/{purl}"
+                logger.info(f"获取播放链接成功: {play_url}")
+                return play_url
+            else:
+                logger.warning(f"purl 为空，可能受版权或地区限制，songmid: {songmid}")
+                return None
+        else:
+            logger.warning(f"接口错误: code={data.get('code')}, songmid: {songmid}")
+            return None
+    except Exception as e:
+        logger.error(f"获取播放链接失败: {e}", exc_info=True)
+        return None

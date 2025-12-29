@@ -119,6 +119,31 @@ def group_poke(group_id, user_id):
         logger.error(f"发送戳一戳失败: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
 
+def send_like(user_id: str, times: int = 10):
+    """发送点赞
+    
+    Args:
+        user_id: 目标用户ID
+        times: 点赞次数，默认为10
+    
+    Returns:
+        API响应结果
+    """
+    url = f"{HTTP_URL}/send_like"
+    payload = json.dumps({
+        "user_id": str(user_id),
+        "times": times
+    })
+    headers = {
+        'Content-Type': 'application/json'
+    }
+    try:
+        response = requests.request("POST", url, headers=headers, data=payload)
+        return response.json()
+    except Exception as e:
+        logger.error(f"发送点赞失败: {e}", exc_info=True)
+        return {"status": "error", "message": str(e)}
+
 def get_ai_characters(group_id: int = 0, chat_type: int = 0):
     """调用 HTTP 服务获取 AI 音色/角色列表，返回原始文本或错误信息。"""
     url = f"{HTTP_URL}/get_ai_characters"
