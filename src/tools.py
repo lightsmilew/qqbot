@@ -6,6 +6,7 @@ import json
 import urllib.parse
 import requests
 from typing import List, Tuple, Optional
+from difflib import SequenceMatcher
 from config import ACCOUNT_COOKIE
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
@@ -269,8 +270,20 @@ def get_original_message_content(message_id: str) -> Tuple[Optional[str], List[s
     except Exception:
         return None, []
 
+def calculate_similarity(str1: str, str2: str) -> float:
+    """计算两个字符串的相似度（0-1之间）
+    
+    Args:
+        str1: 第一个字符串
+        str2: 第二个字符串
+    
+    Returns:
+        相似度值，范围0-1
+    """
+    return SequenceMatcher(None, str1.lower(), str2.lower()).ratio()
+
 def get_songmid(song_name: str):
-    """搜索歌曲并获取 songmid
+    """搜索歌曲并获取 songmid，通过相似度匹配找到最佳结果
     
     Args:
         song_name: 歌曲名称
@@ -292,9 +305,30 @@ def get_songmid(song_name: str):
         response = requests.get(search_url, headers=headers, timeout=10)
         data = response.json()
         if 'data' in data and 'song' in data['data'] and data['data']['song']['itemlist']:
-            songmid = data['data']['song']['itemlist'][0]['mid']
-            logger.info(f"找到歌曲，songmid: {songmid}")
-            return songmid
+            itemlist = data['data']['song']['itemlist']
+            
+            # 遍历所有结果，找到匹配度最高的
+            best_match = None
+            best_similarity = 0
+            
+            for item in itemlist:
+                item_name = item.get('name', '')
+                similarity = calculate_similarity(song_name, item_name)
+                
+                logger.debug(f"候选歌曲: {item_name} (相似度: {similarity:.2%})")
+                
+                if similarity > best_similarity:
+                    best_similarity = similarity
+                    best_match = item
+            
+            if best_match:
+                songmid = best_match['mid']
+                matched_name = best_match.get('name', '')
+                logger.info(f"找到最佳匹配歌曲: {matched_name} (相似度: {best_similarity:.2%}), songmid: {songmid}")
+                return songmid
+            else:
+                logger.warning(f"未找到匹配的歌曲: {song_name}")
+                return None
         else:
             logger.warning(f"未找到相关歌曲: {song_name}")
             return None

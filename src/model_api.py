@@ -179,22 +179,26 @@ class MODELAPI:
             # 使用当前人格的提示词（自动替换主人名称）
             prompt = self.get_prompt()
             
-            # 添加当前日期到系统提示词
-            current_date = get_current_date_str()
-            # 添加情绪返回要求和回复方式要求
+            # 情绪与回复方式说明：改为放入本轮用户消息内容中，而不是系统提示词中
             emotion_instruction = "\n\n【⚠️ 强制要求：情绪标识】\n你必须在每次回复的末尾，严格按照以下格式标注情绪，这是必须的，不能省略：\n[EMOTION: 情绪类型]\n\n可选的情绪类型（必须使用英文小写）：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）\n\n示例：如果回复是开心的，必须在末尾添加 [EMOTION: happy]\n\n重要：这个标识必须出现在回复的最后，不能省略！"
             reply_method_instruction = ""
             if current_message_id:
                 reply_method_instruction = f"\n\n【⚠️ 强制要求：回复方式标识】\n你必须在每次回复的末尾，严格按照以下格式标注回复方式，这是必须的，不能省略：\n[REPLY_METHOD: at] 或 [REPLY_METHOD: reply]\n\n- 使用 [REPLY_METHOD: at]：适合一般回复，会@用户\n- 使用 [REPLY_METHOD: reply]：适合回复特定消息，会显示为回复该消息\n\n重要：这个标识必须出现在回复的最后，不能省略！"
-            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}"
+
+            # 添加当前日期到系统提示词（不再包含情绪/回复方式要求）
+            current_date = get_current_date_str()
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}"
             
             messages.append({"role": "system", "content": system_prompt})
             
             # 添加历史上下文
             messages.extend(context)
             
-            # 构建当前用户消息（不附加图片URL）
+            # 构建当前用户消息（不附加图片URL），并在本轮内容中附加情绪/回复方式说明
             user_content = message if message else ""
+            user_content += emotion_instruction
+            if current_message_id:
+                user_content += reply_method_instruction
 
             messages.append({"role": "user", "content": user_content})
             response = self.deepseek_client.chat.completions.create(

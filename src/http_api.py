@@ -119,7 +119,7 @@ def group_poke(group_id, user_id):
         logger.error(f"发送戳一戳失败: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
 
-def send_like(user_id: str, times: int = 10):
+def send_like(user_id: str, times: int = 1):
     """发送点赞
     
     Args:

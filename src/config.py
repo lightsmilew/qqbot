@@ -37,9 +37,9 @@ DATABASE_PATH = "qqbot_sessions.db"
 # 会话配置
 MAX_CONTEXT_LENGTH = 50  # 最大上下文消息数量
 # 总结配置
-SUMMARY_MAX_CONTEXT_LENGTH = 200 # 最大上下文消息数量
+SUMMARY_MAX_CONTEXT_LENGTH = 150 #大上下文消息数量
 # 触发词配置
-TRIGGER_WORDS = ["小喵", "小御", "bot"] # 关键词触发词
+TRIGGER_WORDS = ["小喵", "小御"] # 关键词触发词
 ENABLE_AT_TRIGGER = True # 启用@触发
 ENABLE_KEYWORD_TRIGGER = True # 启用关键词触发
 ENABLE_COMMAND_TRIGGER = True # 启用命令触发

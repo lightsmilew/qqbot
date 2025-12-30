@@ -67,16 +67,28 @@ class WebSocketAPI:
     async def send(self, message):
         """发送消息（从队列获取响应）"""
         async with self._send_lock:  # 使用锁确保并发安全
-            if self.connection is None:
+            try:
+                if self.connection is None:
+                    await self.connect()
+                # 确保监听任务已启动
+                if self._listen_task is None or self._listen_task.done():
+                    self._listen_task = asyncio.create_task(self._listen_loop())
+                
+                await self.connection.send(json.dumps(message))
+                # 从响应队列获取响应
+                response = await self._response_queue.get()
+                return json.loads(response)
+            except (websockets.ConnectionClosed, websockets.ConnectionClosedError) as e:
+                logger.warning(f"WebSocket 连接已关闭，尝试重新连接: {e}")
+                # 标记连接为 None，下次发送时会重新连接
+                self.connection = None
+                # 重新连接并重试
                 await self.connect()
-            # 确保监听任务已启动
-            if self._listen_task is None or self._listen_task.done():
-                self._listen_task = asyncio.create_task(self._listen_loop())
-            
-            await self.connection.send(json.dumps(message))
-            # 从响应队列获取响应
-            response = await self._response_queue.get()
-            return json.loads(response)
+                if self._listen_task is None or self._listen_task.done():
+                    self._listen_task = asyncio.create_task(self._listen_loop())
+                await self.connection.send(json.dumps(message))
+                response = await self._response_queue.get()
+                return json.loads(response)
 
     async def _listen_loop(self):
         """内部监听循环，将消息分类放入不同队列"""
@@ -1034,7 +1046,7 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "❌ 搜索失败，请稍后再试喵~", group_id)
 
             elif cmd == '/summary':
-                # 群聊总结功能（命令触发）
+                # 群聊总结功能（命令触发）- 异步处理，不阻塞其他消息
                 try:
                     target_group_id = group_id
                     count = SUMMARY_MAX_CONTEXT_LENGTH
@@ -1053,17 +1065,40 @@ class WebSocketAPI:
                     if not target_group_id:
                         await self.send_reply(user_id, "用法：/summary [群号] [条数]\n示例：/summary 123456789 50", group_id)
                         return
-                    response = http_api.get_group_msg_history(target_group_id, count=count)
-                    history_message = tl.extract_group_messages_for_summary(response)
-                    model_response = self.model_api.summarize_group_messages(history_message)
-                    await self.send_reply(
-                        user_id,
-                        group_id=group_id,
-                        segments=[{"type": "text", "data": {"text": model_response}}]
-                    )
+                    
+                    # 立即发送"正在处理"提示，然后异步执行总结
+                    await self.send_reply(user_id, "⏳ 正在总结消息，请稍候喵~", group_id)
+                    
+                    # 创建异步任务处理总结，不阻塞当前消息处理
+                    async def process_summary():
+                        try:
+                            response = http_api.get_group_msg_history(target_group_id, count=count)
+                            history_message = tl.extract_group_messages_for_summary(response)
+                            model_response = self.model_api.summarize_group_messages(history_message)
+                            await self.send_reply(
+                                user_id,
+                                group_id=group_id,
+                                segments=[{"type": "text", "data": {"text": model_response}}]
+                            )
+                        except (websockets.ConnectionClosed, websockets.ConnectionClosedError) as e:
+                            logger.warning(f"总结命令执行时连接已关闭: {e}")
+                            # 连接已关闭，不再尝试发送错误消息
+                        except Exception as e:
+                            logger.error(f"总结命令失败: {e}", exc_info=True)
+                            try:
+                                await self.send_reply(user_id, "❌ 总结失败，请稍后再试喵~", group_id)
+                            except (websockets.ConnectionClosed, websockets.ConnectionClosedError):
+                                logger.warning("发送错误消息时连接已关闭，跳过发送")
+                    
+                    # 创建异步任务，不等待完成
+                    asyncio.create_task(process_summary())
+                    
                 except Exception as e:
-                    logger.error(f"总结命令失败: {e}", exc_info=True)
-                    await self.send_reply(user_id, "❌ 总结失败，请稍后再试喵~", group_id)
+                    logger.error(f"总结命令初始化失败: {e}", exc_info=True)
+                    try:
+                        await self.send_reply(user_id, "❌ 总结命令初始化失败，请稍后再试喵~", group_id)
+                    except (websockets.ConnectionClosed, websockets.ConnectionClosedError):
+                        logger.warning("发送错误消息时连接已关闭，跳过发送")
             
             elif cmd == '/donate':
                 # 使用本地图片文件发送打赏二维码，并附加感谢文本
@@ -1368,9 +1403,15 @@ class WebSocketAPI:
             elif command.startswith('/'):
                 return
                 
+        except (websockets.ConnectionClosed, websockets.ConnectionClosedError) as e:
+            logger.warning(f"处理会话命令时连接已关闭: {e}")
+            # 连接已关闭，不再尝试发送错误消息
         except Exception as e:
             logger.error(f"处理会话命令时出错: {e}", exc_info=True)
-            await self.send_reply(user_id, "命令处理出错，请稍后再试喵~", group_id)
+            try:
+                await self.send_reply(user_id, "命令处理出错，请稍后再试喵~", group_id)
+            except (websockets.ConnectionClosed, websockets.ConnectionClosedError):
+                logger.warning("发送错误消息时连接已关闭，跳过发送")
     
     
     async def delete_message(self, message_id: int):
@@ -1390,56 +1431,63 @@ class WebSocketAPI:
     async def send_reply(self, user_id: str, message: str = "", group_id: str = None,
                          segments: list = None, add_sticker: bool = False, emotion: str = 'happy'):
         """发送回复消息（不附加表情包）"""
+        try:
+            # 如果提供了自定义段，直接发送，并按需单独附加表情包
+            if segments is not None:
+                if group_id:
+                    payload = {
+                        "action": "send_group_msg",
+                        "params": {"group_id": group_id, "message": segments}
+                    }
+                else:
+                    payload = {
+                        "action": "send_private_msg",
+                        "params": {"user_id": user_id, "message": segments}
+                    }
+                await self.send(payload)
+                # 仅在允许时随机发送贴纸
+                if add_sticker:
+                    await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
+                return
 
-        # 如果提供了自定义段，直接发送，并按需单独附加表情包
-        if segments is not None:
             if group_id:
-                payload = {
+                # 群聊回复：第一条发送文字（含@），表情包单独发送第二条
+                text_segments = [{
+                    "type": "at",
+                    "data": {"qq": user_id}
+                }, {
+                    "type": "text",
+                    "data": {"text": message}
+                }]
+                text_reply = {
                     "action": "send_group_msg",
-                    "params": {"group_id": group_id, "message": segments}
+                    "params": {
+                        "group_id": group_id,
+                        "message": text_segments
+                    }
                 }
+                await self.send(text_reply)
+                if add_sticker:
+                    await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
             else:
-                payload = {
+                # 私聊回复：第一条发送文字，表情包单独发送第二条
+                text_reply = {
                     "action": "send_private_msg",
-                    "params": {"user_id": user_id, "message": segments}
+                    "params": {
+                        "user_id": user_id,
+                        "message": message
+                    }
                 }
-            await self.send(payload)
-            # 仅在允许时随机发送贴纸
-            if add_sticker:
-                await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
+                await self.send(text_reply)
+                if add_sticker:
+                    await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
+        except (websockets.ConnectionClosed, websockets.ConnectionClosedError) as e:
+            logger.warning(f"发送回复时连接已关闭，跳过发送: {e}")
+            # 连接已关闭，不再尝试发送，避免错误传播
             return
-
-        if group_id:
-            # 群聊回复：第一条发送文字（含@），表情包单独发送第二条
-            text_segments = [{
-                "type": "at",
-                "data": {"qq": user_id}
-            }, {
-                "type": "text",
-                "data": {"text": message}
-            }]
-            text_reply = {
-                "action": "send_group_msg",
-                "params": {
-                    "group_id": group_id,
-                    "message": text_segments
-                }
-            }
-            await self.send(text_reply)
-            if add_sticker:
-                await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
-        else:
-            # 私聊回复：第一条发送文字，表情包单独发送第二条
-            text_reply = {
-                "action": "send_private_msg",
-                "params": {
-                    "user_id": user_id,
-                    "message": message
-                }
-            }
-            await self.send(text_reply)
-            if add_sticker:
-                await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
+        except Exception as e:
+            logger.error(f"发送回复时出错: {e}", exc_info=True)
+            # 其他错误也记录但不抛出，避免影响主流程
 
     async def _send_random_sticker(self, user_id: str, group_id: str = None, emotion: str = 'happy'):
         """根据情绪从表情包目录中随机选取一张表情包，单独发送一条图片消息。
@@ -1567,7 +1615,7 @@ class WebSocketAPI:
             # 检查是否是戳机器人（target_id 是机器人自己）
             if target_id and str(target_id) == str(self_id):
                 # 发送点赞给戳自己的用户
-                like_result = http_api.send_like(str(user_id), times=10)
+                like_result = http_api.send_like(str(user_id), times=1)
                 if like_result.get('status') == 'ok':
                     logger.info(f"点赞: 用户{user_id}")
                 else:
