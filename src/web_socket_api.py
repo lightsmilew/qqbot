@@ -412,12 +412,6 @@ class WebSocketAPI:
             await self.handle_session_command(user_id, current_content, nickname, None, data)
             return
         
-        # 缓存消息内容到数据库（记录完整内容，包含被回复的消息；图片用占位符）
-        # 只有会触发对话的消息才需要缓存（命令已在上方返回，这里都会进入对话）
-        cache_content = display_content if display_content else "[空消息]"
-        if message_id:
-            self.db.cache_message(str(message_id), user_id, None, cache_content)
-        
         # 检查是否是主人，如果是主人则替换card为配置的主人群名片
         is_master = str(user_id) == self.master_user_id
         user_card = MASTER_USER_CARD if is_master else None
@@ -511,7 +505,15 @@ class WebSocketAPI:
                 replied_message_id = seg.get('data', {}).get('id')
                 if replied_message_id:
                     rep_text, rep_imgs = tl.get_original_message_content(str(replied_message_id))
-                    replied_message_content = rep_text
+                    # 过滤掉 @<qq号> 文本，避免在对话上下文中包含 @ 信息
+                    if rep_text:
+                        # 使用正则表达式移除 @QQ号 或 @用户名 格式的文本
+                        replied_message_content = re.sub(r'@\S+\s*', '', rep_text).strip()
+                        # 如果过滤后内容为空，保留原内容（避免丢失重要信息）
+                        if not replied_message_content:
+                            replied_message_content = rep_text
+                    else:
+                        replied_message_content = rep_text
                     # 回复消息中的图片不计入当前消息的图片列表，避免日志误报 [图片]
                     if replied_message_content:
                         logger.debug(f"[群聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
@@ -658,17 +660,6 @@ class WebSocketAPI:
         
         # 检查是否应该触发机器人回复
         if trigger_results['should_trigger']:
-            # 缓存消息内容到数据库（记录完整内容，包含被回复的消息；图片用占位符）
-            # 只有会触发对话的消息才需要缓存
-            cache_content = display_content if display_content else "[空消息]"
-            if message_id:
-                self.db.cache_message(
-                    str(message_id),
-                    str(sender.get('user_id')),
-                    str(group_id),
-                    cache_content
-                )
-            
             # 检查是否是主人，如果是主人则替换card为配置的主人群名片
             is_master = str(sender.get('user_id')) == self.master_user_id
             user_card = MASTER_USER_CARD if is_master else sender.get('card')
@@ -720,7 +711,7 @@ class WebSocketAPI:
                         session_messages=session_messages,
                         current_message_id=current_msg_id
                     )
-                
+                #print(reply_with_metadata)
                 # 解析回复内容、情绪、回复方式
                 # 格式：内容|情绪|回复方式
                 parts = reply_with_metadata.rsplit('|', 2)
@@ -805,7 +796,7 @@ class WebSocketAPI:
                             "text": reply_content
                         }
                     })
-                    
+                    #print(reply_message)
                     # 统一封装发送（按既定段，避免二次加表情包）
                     await self.send_reply(
                         sender.get('user_id'),
@@ -4245,15 +4236,15 @@ class WebSocketAPI:
             group_id: 群组ID（可选）
         """
         try:
-            # 清空缓存消息表和图片表
-            message_count, image_count = self.db.clear_cache_tables()
+            # 清空图片缓存表
+            image_count = self.db.clear_cache_tables()
             
             await self.send_reply(
                 user_id,
-                f"✅ 已清空缓存表\n📊 删除了 {message_count} 条消息缓存，{image_count} 条图片缓存",
+                f"✅ 已清空缓存表\n📊 删除了 {image_count} 条图片缓存",
                 group_id
             )
-            logger.info(f"用户 {user_id} 清空了缓存表：消息缓存 {message_count} 条，图片缓存 {image_count} 条")
+            logger.info(f"用户 {user_id} 清空了缓存表：图片缓存 {image_count} 条")
             
         except Exception as e:
             logger.error(f"清空缓存命令处理失败: {e}", exc_info=True)

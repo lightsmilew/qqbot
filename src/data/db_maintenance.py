@@ -99,10 +99,6 @@ def show_database_stats():
         cursor.execute("SELECT COUNT(*) FROM violations WHERE violation_type = 'recall'")
         recalls_count = cursor.fetchone()[0]
 
-        # 消息缓存
-        cursor.execute("SELECT COUNT(*) FROM message_cache")
-        cache_count = cursor.fetchone()[0]
-        
         # 数据库大小
         db_size = os.path.getsize("qqbot_sessions.db") if os.path.exists("qqbot_sessions.db") else 0
         db_size_mb = db_size / (1024 * 1024)
@@ -118,7 +114,6 @@ def show_database_stats():
         print(f"管理员群聊: {admin_groups_count}")
         print(f"管理员用户: {admin_users_count}")
         print(f"违规记录: {violations_count} (撤回: {recalls_count})")
-        print(f"消息缓存: {cache_count}")
         print(f"数据库大小: {db_size_mb:.2f} MB")
 
 def export_user_data(user_id: str):
@@ -167,22 +162,20 @@ def vacuum_database(db_path: str = "qqbot_sessions.db"):
         return False
 
 def cleanup_old_records(days: int = 30):
-    """清理旧记录（消息缓存、违规记录），按创建时间阈值。
-    注意：会话与消息清理仍使用 SessionManager.cleanup_old_data。"""
+    """清理旧记录（违规记录），按创建时间阈值。
+    注意：会话与消息清理仍使用 SessionManager.cleanup_old_data。
+    消息缓存表已移除，不再清理。"""
     threshold = get_cst_now() - timedelta(days=days)
     threshold_str = threshold.strftime('%Y-%m-%d %H:%M:%S')
     db = DatabaseManager()
-    removed = { 'message_cache': 0, 'violations': 0 }
+    removed = { 'violations': 0 }
     with db.get_connection() as conn:
         cursor = conn.cursor()
-        # 清理消息缓存
-        cursor.execute("DELETE FROM message_cache WHERE created_at < ?", (threshold_str,))
-        removed['message_cache'] = cursor.rowcount if cursor.rowcount is not None else 0
         # 清理较早的违规记录（不含近 days 天）
         cursor.execute("DELETE FROM violations WHERE created_at < ?", (threshold_str,))
         removed['violations'] = cursor.rowcount if cursor.rowcount is not None else 0
         conn.commit()
-    print(f"已清理旧记录：message_cache={removed['message_cache']}, violations={removed['violations']}")
+    print(f"已清理旧记录：violations={removed['violations']}")
 
 def cleanup_old_logs(days: int = 14, logs_dir: str = "logs"):
     """清理旧日志文件（直接删除指定天数之前的日志文件）

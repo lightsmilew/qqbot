@@ -30,6 +30,14 @@ class DatabaseManager:
         conn = self.get_connection()
         cursor = conn.cursor()
         
+        # 删除已废弃的 message_cache 表（如果存在）
+        try:
+            cursor.execute('DROP TABLE IF EXISTS message_cache')
+            conn.commit()
+            logger.info("已删除废弃的 message_cache 表")
+        except Exception as e:
+            logger.warning(f"删除 message_cache 表时出错（可能表不存在）: {e}")
+        
         # 创建用户表（移除 group_name，支持同一 user 在多个群记录）
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS users (
@@ -157,17 +165,6 @@ class DatabaseManager:
             )
         ''')
         
-        # 创建消息缓存表
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS message_cache (
-                message_id TEXT PRIMARY KEY,
-                user_id TEXT,
-                group_id TEXT,
-                content TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-
         # 创建图片缓存表：存储图片的base64，用于还原（按文件名唯一）
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS image_cache (
@@ -1118,17 +1115,6 @@ class DatabaseManager:
                 })
             return results
     
-    def cache_message(self, message_id: str, user_id: str, group_id: str, content: str):
-        """缓存消息内容"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                INSERT OR REPLACE INTO message_cache 
-                (message_id, user_id, group_id, content, created_at)
-                VALUES (?, ?, ?, ?, ?)
-            ''', (message_id, user_id, group_id, content, get_current_timestamp()))
-            conn.commit()
-
     def cache_image(self, file_name: str, image_base64: str):
         """缓存图片的base64内容，用于还原（按文件名唯一）"""
         if not file_name or not image_base64:
@@ -1220,27 +1206,6 @@ class DatabaseManager:
                 })
             return results
     
-    def get_cached_message(self, message_id: str) -> Optional[Dict]:
-        """获取缓存的消息内容"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT message_id, user_id, group_id, content, created_at
-                FROM message_cache 
-                WHERE message_id = ?
-            ''', (message_id,))
-            row = cursor.fetchone()
-            
-            if row:
-                return {
-                    'message_id': row[0],
-                    'user_id': row[1],
-                    'group_id': row[2],
-                    'content': row[3],
-                    'created_at': row[4]
-                }
-            return None
-
     def get_cached_image_by_name(self, file_name: str) -> Optional[str]:
         """根据文件名获取图片base64"""
         try:
@@ -1261,43 +1226,22 @@ class DatabaseManager:
             logger.error(f"获取图片缓存失败: {e}", exc_info=True)
             return None
     
-    def delete_cached_message(self, message_id: str):
-        """删除缓存的消息"""
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('DELETE FROM message_cache WHERE message_id = ?', (message_id,))
-            conn.commit()
-
-    def clear_cache_tables(self) -> tuple:
-        """清空缓存消息表和图片表
+    def clear_cache_tables(self) -> int:
+        """清空图片缓存表
         
         使用DROP TABLE + CREATE TABLE方式，避免DELETE操作占用大量空间
         
         Returns:
-            tuple: (消息缓存删除数量, 图片缓存删除数量)
+            int: 图片缓存删除数量
         """
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
                 # 获取删除前的数量
-                cursor.execute('SELECT COUNT(*) FROM message_cache')
-                message_count = cursor.fetchone()[0]
                 cursor.execute('SELECT COUNT(*) FROM image_cache')
                 image_count = cursor.fetchone()[0]
                 
                 # 使用DROP TABLE + CREATE TABLE方式，避免DELETE操作占用大量空间
-                # 删除并重建消息缓存表
-                cursor.execute('DROP TABLE IF EXISTS message_cache')
-                cursor.execute('''
-                    CREATE TABLE message_cache (
-                        message_id TEXT PRIMARY KEY,
-                        user_id TEXT,
-                        group_id TEXT,
-                        content TEXT,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                    )
-                ''')
-                
                 # 删除并重建图片缓存表
                 cursor.execute('DROP TABLE IF EXISTS image_cache')
                 cursor.execute('''
@@ -1312,7 +1256,7 @@ class DatabaseManager:
                 
                 conn.commit()
                 
-                return (message_count, image_count)
+                return image_count
         except Exception as e:
             logger.error(f"清空缓存表失败: {e}", exc_info=True)
             return (0, 0)
@@ -1480,9 +1424,9 @@ class DatabaseManager:
             return results
 
     def get_message_content_by_id(self, message_id: str) -> Optional[str]:
-        """通过消息ID获取缓存中的文本内容（便捷方法）。"""
-        cached = self.get_cached_message(message_id)
-        return cached.get('content') if cached else None
+        """通过消息ID获取消息内容（已移除消息缓存，此方法返回None）。"""
+        # 消息缓存已移除，不再支持通过消息ID获取缓存内容
+        return None
 
     def record_recall_action(self, user_id: str, group_id: str, recall_type: str,
                              operator_id: str, message_id: str, original_content: str = None):
