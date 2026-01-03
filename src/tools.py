@@ -28,11 +28,13 @@ def extract_group_messages_for_summary(history_response):
     # 拼接为一个字符串
     return "\n\n".join(summary_texts)
 
-def parse_message_segments(message_value) -> Tuple[str, List[str]]:
+def parse_message_segments(message_value, group_id: str = None, master_user_id: str = None) -> Tuple[str, List[str]]:
     """将 OneBot 消息（字符串或段数组）格式化为可读文本，并提取图片URL列表。
     
     Args:
         message_value: 消息值，可以是字符串或消息段数组
+        group_id: 群ID（可选），用于获取群名片
+        master_user_id: 主人ID（可选），用于识别主人
     
     Returns:
         Tuple[str, List[str]]: (文本内容, 图片URL列表)
@@ -58,7 +60,31 @@ def parse_message_segments(message_value) -> Tuple[str, List[str]]:
                     text_parts.append(f"[回复:{seg_data.get('id')}]")
                 elif seg_type == 'at':
                     qq = seg_data.get('qq', '')
-                    text_parts.append(f"@{qq}")
+                    # 如果有群ID，尝试获取群名片或昵称（不包含@符号）
+                    if group_id and qq:
+                        try:
+                            import http_api
+                            from config import MASTER_USER_CARD
+                            # 如果@的是主人，直接使用主人群名片
+                            if master_user_id and str(qq) == str(master_user_id):
+                                text_parts.append(f"{MASTER_USER_CARD} ")
+                            else:
+                                # 否则获取群成员信息
+                                member_info = http_api.get_group_member_info(group_id, qq)
+                                if member_info:
+                                    # 优先使用群名片，其次使用昵称，最后使用QQ号
+                                    display_name = member_info.get('card') or member_info.get('nickname') or str(qq)
+                                    text_parts.append(f"{display_name} ")
+                                else:
+                                    # 如果获取失败，使用QQ号
+                                    text_parts.append(f"{qq} ")
+                        except Exception as e:
+                            # 如果获取群成员信息失败，使用QQ号
+                            logger.warning(f"获取群成员信息失败: {e}")
+                            text_parts.append(f"{qq} ")
+                    else:
+                        # 没有群ID或QQ号，直接使用QQ号
+                        text_parts.append(f"{qq} ")
                 else:
                     text_parts.append(f"[{seg_type}]")
             return ''.join(text_parts).strip(), image_urls
@@ -249,11 +275,13 @@ def extract_image_files_from_message(data: dict) -> List[str]:
         pass
     return image_files
 
-def get_original_message_content(message_id: str) -> Tuple[Optional[str], List[str]]:
+def get_original_message_content(message_id: str, group_id: str = None, master_user_id: str = None) -> Tuple[Optional[str], List[str]]:
     """调用 HTTP 接口获取原始消息并格式化返回 (text, image_urls)。
     
     Args:
         message_id: 消息ID
+        group_id: 群ID（可选），用于获取群名片
+        master_user_id: 主人ID（可选），用于识别主人
     
     Returns:
         Tuple[Optional[str], List[str]]: (文本内容, 图片URL列表)
@@ -264,7 +292,7 @@ def get_original_message_content(message_id: str) -> Tuple[Optional[str], List[s
         if isinstance(result, dict) and result.get('status') == 'ok':
             data = result.get('data', {})
             message_value = data.get('message')
-            text, imgs = parse_message_segments(message_value)
+            text, imgs = parse_message_segments(message_value, group_id=group_id, master_user_id=master_user_id)
             return text, imgs
         return None, []
     except Exception:

@@ -504,43 +504,40 @@ class WebSocketAPI:
                 # 处理回复消息（通过HTTP获取原始消息，支持非文本）
                 replied_message_id = seg.get('data', {}).get('id')
                 if replied_message_id:
-                    rep_text, rep_imgs = tl.get_original_message_content(str(replied_message_id))
-                    # 过滤掉 @<qq号> 文本，避免在对话上下文中包含 @ 信息
-                    if rep_text:
-                        # 使用正则表达式移除 @QQ号 或 @用户名 格式的文本
-                        replied_message_content = re.sub(r'@\S+\s*', '', rep_text).strip()
-                        # 如果过滤后内容为空，保留原内容（避免丢失重要信息）
-                        if not replied_message_content:
-                            replied_message_content = rep_text
-                    else:
-                        replied_message_content = rep_text
+                    # 传入群ID和主人ID，让函数内部处理@消息时获取群名片
+                    rep_text, rep_imgs = tl.get_original_message_content(
+                        str(replied_message_id), 
+                        group_id=group_id, 
+                        master_user_id=self.master_user_id
+                    )
+                    replied_message_content = rep_text
                     # 回复消息中的图片不计入当前消息的图片列表，避免日志误报 [图片]
                     if replied_message_content:
                         logger.debug(f"[群聊回复] 用户回复了消息 {replied_message_id}: {replied_message_content}")
             elif seg.get('type') == 'at':
-                # 处理@消息
+                # 处理@消息（不包含@符号，只使用群名片或昵称）
                 at_qq = seg.get('data', {}).get('qq', '')
                 if at_qq and str(at_qq) != str(self_id):
                     # 如果@的不是机器人自己，获取群名片并添加到消息内容中
                     try:
                         # 如果@的是主人，直接使用主人群名片
                         if str(at_qq) == str(self.master_user_id):
-                            content += f"@{MASTER_USER_CARD} "
+                            content += f"{MASTER_USER_CARD} "
                         else:
                             # 否则获取群成员信息
                             group_id = data.get('group_id')
                             member_info = http_api.get_group_member_info(group_id, at_qq)
                             if member_info:
-                                # 优先使用群名片，其次使用昵称
-                                display_name = member_info.get('card') or member_info.get('nickname') or f"@{at_qq}"
-                                content += f"@{display_name} "
+                                # 优先使用群名片，其次使用昵称，最后使用QQ号
+                                display_name = member_info.get('card') or member_info.get('nickname') or str(at_qq)
+                                content += f"{display_name} "
                             else:
                                 # 如果获取失败，使用QQ号
-                                content += f"@{at_qq} "
+                                content += f"{at_qq} "
                     except Exception as e:
                         # 如果获取群成员信息失败，使用QQ号
                         logger.warning(f"获取群成员信息失败: {e}")
-                        content += f"@{at_qq} "
+                        content += f"{at_qq} "
         
         # 保存当前消息内容（不包含被回复的消息内容），用于过滤检测
         current_content = content
@@ -729,8 +726,7 @@ class WebSocketAPI:
                 if reply_method == '@':
                     reply_method = 'at'
                 elif reply_method not in ['at', 'reply']:
-                    reply_method = 'at'
-                
+                    reply_method = 'at'               
                 # 添加助手回复到会话（只保存内容，不包含情绪标识）
                 if self.enable_group_conversation:
                     # 使用群聊统一会话模式
