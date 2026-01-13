@@ -28,9 +28,6 @@ ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]  # 可用人格列表
 DEFAULT_PERSONA = "猫娘"  # 默认人格
 
-# 回复表情包概率（0~1）。用于控制每次文本回复后是否追加随机贴纸
-STICKER_REPLY_PROB = 0.4
-
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
 
@@ -80,4 +77,4 @@ WEB_PORT = 5000  # Web服务器端口
 WEB_HOST = '0.0.0.0'  # Web服务器监听地址
 
 # 音乐配置
-ACCOUNT_COOKIE = "wxunionid=; qm_keyst=Q_H_L_63k3N__-S9D-tYuLgicXg1l1PVsxW-mJVg6-F6yBpcVCDGcHAd0uDEQuyd2SBDMPLTrWvHO7coYq3k1fCy4taUMiwBTRl7w; ts_uid=7957304975; psrf_qqunionid=18C9A995483F7391305D381921C6B770; tmeLoginType=2; uin=3826354253; psrf_qqrefresh_token=CDEF6AC7FC616F164E8F6CDB065736E4; wxrefresh_token=; psrf_qqaccess_token=BD7A82F3EAE891A09105D9F597BC4AC5; wxopenid=; login_type=1; qqmusic_key=Q_H_L_63k3N__-S9D-tYuLgicXg1l1PVsxW-mJVg6-F6yBpcVCDGcHAd0uDEQuyd2SBDMPLTrWvHO7coYq3k1fCy4taUMiwBTRl7w; fqm_sessionid=d666bc3c-f050-42e5-9461-48dde0567eb0; psrf_musickey_createtime=1766993753; ts_last=y.qq.com/; ptcz=50b9b0f4c6232ae1c22989e9d1a117727a4398d715d7cf5f25c64f074ba87d55; psrf_access_token_expiresAt=1772177753; pgv_info=ssid=s1290189182; RK=gyFVdcyqly; _qpsvr_localtk=0.9894000463052157; pgv_pvid=2642038652; euin=oicA7wok7e-koz**; music_ignore_pskey=202306271436Hn@vBj; psrf_qqopenid=D63C573E578C2DC3B0B581DEFBF5171F; fqm_pvqid=b7cd46a9-1f30-4602-b2d4-ec35ac747bbd"
+ACCOUNT_COOKIE = "uin=1529182157; wxunionid=; music_ignore_pskey=202306271436Hn@vBj; euin=oK4ANK6Fow6k7z**; wxopenid=; ts_uid=7648677869; psrf_qqunionid=79760F38FF1A6C0DB8BAE7CD168A776B; tmeLoginType=2; psrf_qqrefresh_token=76780BD1B00B10791245CA2C118E0F1E; psrf_qqaccess_token=1D750A450C3AC113AC05AEDA0C18B95E; wxrefresh_token=; login_type=1; fqm_sessionid=0061cb05-6eec-4a42-8320-fe7ee3bbae8f; psrf_musickey_createtime=1768122386; qqmusic_key=Q_H_L_63k3N0nXIgQdbHgftJCQBqDkU1-pTy16_m874Q8ACLYZlPYnEH4DuAif_xmDGqgb_EOKu1F_GZR5momXbx4dC12VU; qm_keyst=Q_H_L_63k3N0nXIgQdbHgftJCQBqDkU1-pTy16_m874Q8ACLYZlPYnEH4DuAif_xmDGqgb_EOKu1F_GZR5momXbx4dC12VU; ts_last=y.qq.com/; ptcz=7453489a9cb7c2b579af0ac5e4735b2e06d949627dfbcdd75277115fbe72a1f2; psrf_access_token_expiresAt=1773306386; pgv_info=ssid=s8862326280; RK=g1BKSiFEUV; _qpsvr_localtk=0.3001991983147009; pgv_pvid=8100320808; psrf_qqopenid=40AF47187EA21025C4B405DF3151C4C6; fqm_pvqid=29ac895f-32af-4772-a704-614867c19262"

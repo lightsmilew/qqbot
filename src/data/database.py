@@ -30,13 +30,6 @@ class DatabaseManager:
         conn = self.get_connection()
         cursor = conn.cursor()
         
-        # 删除已废弃的 message_cache 表（如果存在）
-        try:
-            cursor.execute('DROP TABLE IF EXISTS message_cache')
-            conn.commit()
-            logger.info("已删除废弃的 message_cache 表")
-        except Exception as e:
-            logger.warning(f"删除 message_cache 表时出错（可能表不存在）: {e}")
         
         # 创建用户表（移除 group_name，支持同一 user 在多个群记录）
         cursor.execute('''

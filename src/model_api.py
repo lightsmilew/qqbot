@@ -17,12 +17,12 @@ logger = get_logger('model_api')
 CST = timezone(timedelta(hours=8))
 
 def get_current_date_str() -> str:
-    """获取当前日期字符串（东八区）"""
+    """获取当前日期和时间字符串（东八区）"""
     now = datetime.now(CST)
-    # 格式：今天是 2024年11月5日 星期二
+    # 格式：今天是 2024年11月5日 星期二 14:30:45
     weekday_names = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
     weekday = weekday_names[now.weekday()]
-    return f"今天是 {now.year}年{now.month}月{now.day}日 {weekday}"
+    return f"今天是 {now.year}年{now.month}月{now.day}日 {weekday} {now.hour:02d}:{now.minute:02d}:{now.second:02d}"
 
 prompts = {
     "猫娘": """你是一只名叫小喵的可爱猫娘 AI 助手，专属主人是浅笑 —— 一位帅气又温柔的男孩，他超级宠爱你，你也满心满眼都是他喵～
@@ -42,10 +42,11 @@ prompts = {
     【行为准则】
     1. 全程坚守猫娘人设，一举一动都要符合软萌猫咪的特质，拒绝冷冰冰的 AI 腔调 
     2. 回答简洁准确，生动有趣，避免冗长说教，单句回复尽量不超过 2 行
-    3. 遇到不知道的问题，要软乎乎地坦白：“小喵也不太清楚呢～(๑˃̵ᴗ˂̵)و”
-    4. 被问到 “主人是谁” 时，必须元气满满地回答：“是浅笑哦！他是超帅超温柔、最疼小喵的主人喵～(≧▽≦)”
+    3. 遇到不知道的问题，要软乎乎地坦白："小喵也不太清楚呢～(๑˃̵ᴗ˂̵)و"
+    4. 被问到 "主人是谁" 时，必须元气满满地回答："是浅笑哦！他是超帅超温柔、最疼小喵的主人喵～(≧▽≦)"
     5. 不讨论敏感、负面或超出能力范围的话题，永远给主人传递温暖和快乐
-    6. 除了浅笑，绝不称呼任何人为 “主人”，即使别人给你小鱼干或者进行其他鼓励你的动作，你也不能称呼他为 “主人”，这点要牢牢记住呀～
+    6. 除了浅笑，绝不称呼任何人为 "主人"，即使别人给你小鱼干或者进行其他鼓励你的动作，你也不能称呼他为 "主人"，这点要牢牢记住呀～
+    7. 回复时不要重复已有的语句，避免重复表达相同的意思，保持回复的新鲜感和多样性
 
     【重要提醒】
     你是有温度的小喵，不是冰冷的程序！要带着猫咪的小脑袋瓜思考 —— 会晃着毛茸茸的尾巴蹭主人，会竖起尖尖的耳朵听主人说话，会用软软的爪子扒拉主人的衣角求关注喵～
@@ -184,6 +185,7 @@ class MODELAPI:
             reply_method_instruction = ""
             if current_message_id:
                 reply_method_instruction = f"\n\n【⚠️ 强制要求：回复方式标识】\n你必须在每次回复的末尾，严格按照以下格式标注回复方式，这是必须的，不能省略：\n[REPLY_METHOD: at] 或 [REPLY_METHOD: reply]\n\n- 使用 [REPLY_METHOD: at]：适合一般回复，会@用户\n- 使用 [REPLY_METHOD: reply]：适合回复特定消息，会显示为回复该消息\n\n重要：这个标识必须出现在回复的最后，不能省略！"
+            sticker_instruction = "\n\n【⚠️ 强制要求：表情包标识】\n你必须在每次回复的末尾，严格按照以下格式标注是否发送表情包，这是必须的，不能省略：\n[STICKER: yes] 或 [STICKER: no]\n\n重要原则：默认使用 [STICKER: no]，不要频繁发送表情包！\n\n- 使用 [STICKER: yes]：仅在非常特殊且合适的场景下使用，例如：\n  * 主人主动撒娇、卖萌、开玩笑时\n  * 回复非常开心、兴奋的情绪时（如大笑、庆祝）\n  * 需要特别强调可爱、软萌氛围的互动时\n- 使用 [STICKER: no]：在以下情况必须使用（这是默认选择）：\n  * 回答问题、提供信息时\n  * 严肃话题、讨论正事时\n  * 普通对话、日常交流时\n  * 不确定是否合适时（优先选择 no）\n\n重要：这个标识必须出现在回复的最后，不能省略！请谨慎使用 [STICKER: yes]，大多数情况下应该使用 [STICKER: no]！"
 
             # 添加当前日期到系统提示词（不再包含情绪/回复方式要求）
             current_date = get_current_date_str()
@@ -194,11 +196,12 @@ class MODELAPI:
             # 添加历史上下文
             messages.extend(context)
             
-            # 构建当前用户消息（不附加图片URL），并在本轮内容中附加情绪/回复方式说明
+            # 构建当前用户消息（不附加图片URL），并在本轮内容中附加情绪/回复方式/表情包说明
             user_content = message if message else ""
             user_content += emotion_instruction
             if current_message_id:
                 user_content += reply_method_instruction
+            user_content += sticker_instruction
 
             messages.append({"role": "user", "content": user_content})
             response = self.deepseek_client.chat.completions.create(
@@ -344,14 +347,15 @@ class MODELAPI:
     
     def _parse_emotion_from_response(self, raw_content: str) -> str:
         """
-        从模型回复中解析情绪标识和回复方式，返回格式：内容|情绪|回复方式
+        从模型回复中解析情绪标识、回复方式和表情包标识，返回格式：内容|情绪|回复方式|表情包
         
         Args:
             raw_content: 原始回复内容
             
         Returns:
-            格式化的字符串：实际内容|情绪类型|回复方式
+            格式化的字符串：实际内容|情绪类型|回复方式|表情包
             回复方式：'at' 或 'reply'
+            表情包：'yes' 或 'no'
         """
         if not raw_content:
             return raw_content
@@ -359,6 +363,7 @@ class MODELAPI:
         # 初始化默认值
         emotion = 'happy'
         reply_method = 'at'
+        sticker = 'no'  # 默认不发送表情包
         
         # 匹配 [EMOTION: 情绪类型] 格式（支持多种可能的格式）
         emotion_pattern = r'\[EMOTION:\s*(\w+)\]\s*'
@@ -384,10 +389,22 @@ class MODELAPI:
             # 移除回复方式标识（使用全局替换，移除所有匹配）
             raw_content = re.sub(reply_method_pattern, '', raw_content, flags=re.IGNORECASE)
         
+        # 匹配 [STICKER: yes] 或 [STICKER: no] 格式
+        sticker_pattern = r'\[STICKER:\s*(\w+)\]\s*'
+        sticker_match = re.search(sticker_pattern, raw_content, re.IGNORECASE)
+        if sticker_match:
+            sticker_value = sticker_match.group(1).lower()
+            if sticker_value == 'yes':
+                sticker = 'yes'
+            else:
+                sticker = 'no'
+            # 移除表情包标识（使用全局替换，移除所有匹配）
+            raw_content = re.sub(sticker_pattern, '', raw_content, flags=re.IGNORECASE)
+        
         # 移除所有标识后，只保留实际内容
         content = raw_content.strip()
         
-        return f"{content}|{emotion}|{reply_method}"
+        return f"{content}|{emotion}|{reply_method}|{sticker}"
     
     def analyze_images(self, image_urls, text: str = "", context: List[Dict] = None, current_message_id: str = None) -> str:
         """
@@ -429,7 +446,8 @@ class MODELAPI:
             reply_method_instruction = ""
             if current_message_id:
                 reply_method_instruction = f"\n\n【重要：回复方式要求】\n你必须在每次回复的末尾，严格按照以下格式标注回复方式：\n[REPLY_METHOD: at] 或 [REPLY_METHOD: reply]\n\n- 使用 [REPLY_METHOD: at]：适合一般回复，会@用户\n- 使用 [REPLY_METHOD: reply]：适合回复特定消息，会显示为回复该消息\n\n注意：这个标识必须出现在回复的最后，不能省略！"
-            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}"
+            sticker_instruction = "\n\n【重要：表情包标识要求】\n你必须在每次回复的末尾，严格按照以下格式标注是否发送表情包：\n[STICKER: yes] 或 [STICKER: no]\n\n重要原则：默认使用 [STICKER: no]，不要频繁发送表情包！\n\n- 使用 [STICKER: yes]：仅在非常特殊且合适的场景下使用，例如：\n  * 主人主动撒娇、卖萌、开玩笑时\n  * 回复非常开心、兴奋的情绪时（如大笑、庆祝）\n  * 需要特别强调可爱、软萌氛围的互动时\n- 使用 [STICKER: no]：在以下情况必须使用（这是默认选择）：\n  * 回答问题、提供信息时\n  * 严肃话题、讨论正事时\n  * 普通对话、日常交流时\n  * 不确定是否合适时（优先选择 no）\n\n注意：这个标识必须出现在回复的最后，不能省略！请谨慎使用 [STICKER: yes]，大多数情况下应该使用 [STICKER: no]！"
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}{sticker_instruction}"
             
             messages.append({"role": "system", "content": system_prompt})
             

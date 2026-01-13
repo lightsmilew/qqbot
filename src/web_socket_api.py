@@ -8,6 +8,8 @@ import base64
 import requests
 import re
 from datetime import datetime, timezone, timedelta
+from PIL import Image, ImageDraw, ImageFont
+import io
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import model_api as model_api
@@ -22,7 +24,7 @@ from logger_config import get_logger
 from config import MASTER_USER_ID
 from config import MASTER_USER_CARD
 from config import SUMMARY_MAX_CONTEXT_LENGTH
-from config import STICKER_REPLY_PROB
+from config import MAX_CONTEXT_LENGTH
 # 获取日志记录器
 logger = get_logger('websocket')
 
@@ -445,19 +447,31 @@ class WebSocketAPI:
                     session_messages=session_messages
                 )
             
-            # 解析情绪和内容
-            parts = reply_with_emotion.rsplit('|', 1)
-            if len(parts) == 2:
+            # 解析内容、情绪、回复方式、表情包标识
+            # 格式：内容|情绪|回复方式|表情包
+            parts = reply_with_emotion.rsplit('|', 3)
+            if len(parts) == 4:
+                reply_content, emotion, reply_method, sticker = parts
+            elif len(parts) == 3:
+                reply_content, emotion, reply_method = parts
+                sticker = 'no'  # 默认不发送表情包
+            elif len(parts) == 2:
                 reply_content, emotion = parts
+                reply_method = 'at'
+                sticker = 'no'  # 默认不发送表情包
             else:
                 reply_content = reply_with_emotion
                 emotion = 'happy'  # 默认情绪
+                reply_method = 'at'
+                sticker = 'no'  # 默认不发送表情包
             
             # 添加助手回复到会话（只保存内容，不包含情绪标识）
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
             
+            # 根据大模型决定是否发送表情包
+            add_sticker = (sticker.lower() == 'yes')
             # 发送回复（传递情绪信息用于表情包选择）
-            await self.send_reply(user_id, reply_content, None, add_sticker=True, emotion=emotion)
+            await self.send_reply(user_id, reply_content, None, add_sticker=add_sticker, emotion=emotion)
             
         except Exception as e:
             logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
@@ -709,24 +723,32 @@ class WebSocketAPI:
                         current_message_id=current_msg_id
                     )
                 #print(reply_with_metadata)
-                # 解析回复内容、情绪、回复方式
-                # 格式：内容|情绪|回复方式
-                parts = reply_with_metadata.rsplit('|', 2)
-                if len(parts) == 3:
+                # 解析回复内容、情绪、回复方式、表情包标识
+                # 格式：内容|情绪|回复方式|表情包
+                parts = reply_with_metadata.rsplit('|', 3)
+                if len(parts) == 4:
+                    reply_content, emotion, reply_method, sticker = parts
+                elif len(parts) == 3:
                     reply_content, emotion, reply_method = parts
+                    sticker = 'no'  # 默认不发送表情包
                 elif len(parts) == 2:
                     reply_content, emotion = parts
                     reply_method = 'at'
+                    sticker = 'no'  # 默认不发送表情包
                 else:
                     reply_content = reply_with_metadata
                     emotion = 'happy'
                     reply_method = 'at'
+                    sticker = 'no'  # 默认不发送表情包
                 
                 # 验证回复方式（将@兼容转换为at）
                 if reply_method == '@':
                     reply_method = 'at'
                 elif reply_method not in ['at', 'reply']:
-                    reply_method = 'at'               
+                    reply_method = 'at'
+                
+                # 根据大模型决定是否发送表情包
+                add_sticker = (sticker.lower() == 'yes')               
                 # 添加助手回复到会话（只保存内容，不包含情绪标识）
                 if self.enable_group_conversation:
                     # 使用群聊统一会话模式
@@ -798,7 +820,7 @@ class WebSocketAPI:
                         sender.get('user_id'),
                         group_id=group_id,
                         segments=reply_message,
-                        add_sticker=True,
+                        add_sticker=add_sticker,
                         emotion=emotion
                     )
                 
@@ -925,16 +947,15 @@ class WebSocketAPI:
                     await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
 
             elif cmd == '/sessions':
-                # 支持子命令：/sessions [clear [all] | new]
+                # 支持子命令：/sessions [clear [all] | context]
                 if len(parts) > 1:
                     sub_cmd = parts[1].lower()
                     if sub_cmd == 'clear':
                         await self.handle_cleanup_session_command(user_id, parts, group_id)
-                    elif sub_cmd == 'new':
-                        new_session_id = self.session_manager.switch_session(user_id, group_id)
-                        await self.send_reply(user_id, "已创建新会话喵~", group_id)
+                    elif sub_cmd == 'context':
+                        await self.handle_sessions_context_command(user_id, group_id)
                     else:
-                        await self.send_reply(user_id, "用法：/sessions [clear [all] | new]\n示例：/sessions new", group_id)
+                        await self.send_reply(user_id, "用法：/sessions [clear [all] | context]\n示例：/sessions context", group_id)
                 else:
                     # 默认显示会话列表
                     sessions = self.session_manager.get_user_sessions(user_id, 5)
@@ -1482,16 +1503,10 @@ class WebSocketAPI:
         表情包命名规则：
         - 基础格式：{emotion}.png（如 happy.png, angry.png）
         - 带序号格式：{emotion}{数字}.png（如 happy1.png, happy2.png）
+        
+        注意：现在由大模型决定是否调用此方法，不再使用概率控制
         """
         try:
-            # 概率控制，不是每条消息都发送
-            try:
-                prob = float(STICKER_REPLY_PROB)
-            except Exception:
-                prob = 0.0
-            if prob <= 0 or random.random() >= prob:
-                return
-            
             # 验证情绪类型，确保安全
             valid_emotions = ['happy', 'angry', 'sad', 'puzzled', 'laugh', 'scared']
             if emotion not in valid_emotions:
@@ -2287,7 +2302,7 @@ class WebSocketAPI:
 /sessions - 查看会话列表
 /sessions clear - 清除当前会话
 /sessions clear all - 清除所有会话（仅主人）
-/sessions new - 创建新会话
+/sessions context - 查看当前会话上下文（生成图片）
 /stats - 查看会话统计
 /draw <提示词> - 生成图片
 /gift - 礼包管理
@@ -2346,13 +2361,13 @@ class WebSocketAPI:
                     await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
             
-            if category == 'session':
+            if category == 'sessions':
                 help_text = """🐱 会话管理：
 
 /sessions - 查看会话列表
 /sessions clear - 清除当前会话
 /sessions clear all - 清除所有会话（仅主人）
-/sessions new - 创建新会话
+/sessions context - 查看当前会话上下文（生成图片）
 /stats - 查看会话统计"""
                 
             elif category == 'filter':
@@ -4321,6 +4336,253 @@ class WebSocketAPI:
                 
         except Exception as e:
             logger.error(f"处理更新Cookie命令失败: {e}", exc_info=True)
+            await self.send_reply(user_id, f"❌ 处理失败: {str(e)}", group_id)
+    
+    def _generate_text_image(self, text: str, max_width: int = 1200, line_height: int = 30, padding: int = 20) -> bytes:
+        """生成文本图片，支持emoji
+        
+        Args:
+            text: 要生成的文本内容
+            max_width: 图片最大宽度
+            line_height: 行高
+            padding: 内边距
+        
+        Returns:
+            bytes: 图片的字节数据（PNG格式）
+        """
+        try:
+            # 尝试加载支持emoji的字体
+            font = None
+            emoji_font = None
+            
+            try:
+                # Windows 系统字体路径
+                if sys.platform == 'win32':
+                    # 优先使用微软雅黑（支持中文和部分emoji）
+                    font_path = "C:/Windows/Fonts/msyh.ttc"  # 微软雅黑
+                    if not os.path.exists(font_path):
+                        font_path = "C:/Windows/Fonts/simhei.ttf"  # 黑体
+                    
+                    # 尝试加载emoji字体
+                    emoji_font_paths = [
+                        "C:/Windows/Fonts/seguiemj.ttf",  # Segoe UI Emoji
+                        "C:/Windows/Fonts/segmdl2.ttf",   # Segoe MDL2 Assets (备用)
+                    ]
+                    for emoji_path in emoji_font_paths:
+                        if os.path.exists(emoji_path):
+                            try:
+                                emoji_font = ImageFont.truetype(emoji_path, 20)
+                                break
+                            except Exception:
+                                continue
+                else:
+                    # Linux/Mac 系统字体路径
+                    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+                    if not os.path.exists(font_path):
+                        font_path = "/System/Library/Fonts/PingFang.ttc"  # macOS
+                    
+                    # 尝试加载emoji字体
+                    emoji_font_paths = [
+                        "/System/Library/Fonts/Apple Color Emoji.ttc",  # macOS
+                        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",  # Linux Noto Color Emoji
+                        "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf",  # Linux Noto Emoji
+                    ]
+                    for emoji_path in emoji_font_paths:
+                        if os.path.exists(emoji_path):
+                            try:
+                                emoji_font = ImageFont.truetype(emoji_path, 20)
+                                break
+                            except Exception:
+                                continue
+                
+                if os.path.exists(font_path):
+                    font = ImageFont.truetype(font_path, 20)
+                else:
+                    font = ImageFont.load_default()
+            except Exception:
+                font = ImageFont.load_default()
+            
+            # 检测字符是否为emoji或emoji相关字符
+            def is_emoji_char(char):
+                """检测字符是否为emoji或emoji相关字符（包括修饰符、零宽连接符等）"""
+                try:
+                    code_point = ord(char)
+                    # Emoji范围
+                    if (0x1F300 <= code_point <= 0x1F9FF or  # 杂项符号和象形文字
+                        0x2600 <= code_point <= 0x26FF or    # 杂项符号
+                        0x2700 <= code_point <= 0x27BF or    # 装饰符号
+                        0x1F600 <= code_point <= 0x1F64F or  # 表情符号
+                        0x1F680 <= code_point <= 0x1F6FF or  # 交通和地图符号
+                        0x1F1E0 <= code_point <= 0x1F1FF or  # 区域指示符号（国旗）
+                        0x1F900 <= code_point <= 0x1F9FF or  # 补充符号和象形文字
+                        0x1FA00 <= code_point <= 0x1FA6F or  # 扩展-A
+                        0x1F3FB <= code_point <= 0x1F3FF or  # 肤色修饰符
+                        0xFE0F == code_point or              # 变体选择符-16
+                        0x200D == code_point):               # 零宽连接符（ZWJ）
+                        return True
+                    return False
+                except Exception:
+                    return False
+            
+            # 检测文本段是否包含emoji（用于选择字体）
+            def contains_emoji(text):
+                """检测文本是否包含emoji字符"""
+                if not text:
+                    return False
+                # 检查文本中是否包含emoji字符
+                for char in text:
+                    if is_emoji_char(char):
+                        return True
+                return False
+            
+            # 使用主字体计算文本宽度（用于布局）
+            def get_text_width(text, font):
+                """获取文本宽度"""
+                try:
+                    bbox = font.getbbox(text)
+                    return bbox[2] - bbox[0]
+                except Exception:
+                    # 如果字体不支持某些字符，使用估算
+                    return len(text) * 12  # 估算每个字符12像素
+            
+            # 分割文本为多行
+            lines = []
+            words = text.split('\n')
+            for word_line in words:
+                if not word_line.strip():
+                    lines.append('')
+                    continue
+                # 计算每行能容纳的字符数
+                current_line = ''
+                for char in word_line:
+                    test_line = current_line + char
+                    width = get_text_width(test_line, font)
+                    if width > max_width - 2 * padding:
+                        if current_line:
+                            lines.append(current_line)
+                            current_line = char
+                        else:
+                            lines.append(char)
+                    else:
+                        current_line = test_line
+                if current_line:
+                    lines.append(current_line)
+            
+            # 计算图片尺寸
+            max_line_width = 0
+            for line in lines:
+                if line:
+                    width = get_text_width(line, font)
+                    max_line_width = max(max_line_width, width)
+            
+            img_width = min(max_line_width + 2 * padding, max_width)
+            img_height = len(lines) * line_height + 2 * padding
+            
+            # 创建图片
+            img = Image.new('RGB', (img_width, img_height), color='white')
+            draw = ImageDraw.Draw(img)
+            
+            # 绘制文本（支持emoji）
+            y = padding
+            for line in lines:
+                x = padding
+                current_segment = ''
+                
+                for char in line:
+                    # 检查当前字符是否为emoji相关字符
+                    char_is_emoji = is_emoji_char(char)
+                    
+                    # 如果字符类型改变（普通字符<->emoji），先绘制当前段
+                    if current_segment:
+                        prev_has_emoji = contains_emoji(current_segment)
+                        if prev_has_emoji != char_is_emoji:
+                            # 绘制当前段
+                            segment_font = emoji_font if (emoji_font and prev_has_emoji) else font
+                            draw.text((x, y), current_segment, fill='black', font=segment_font)
+                            # 更新x位置
+                            width = get_text_width(current_segment, segment_font)
+                            x += width
+                            current_segment = ''
+                    
+                    current_segment += char
+                
+                # 绘制剩余部分
+                if current_segment:
+                    segment_has_emoji = contains_emoji(current_segment)
+                    segment_font = emoji_font if (emoji_font and segment_has_emoji) else font
+                    draw.text((x, y), current_segment, fill='black', font=segment_font)
+                
+                y += line_height
+            
+            # 转换为字节
+            img_bytes = io.BytesIO()
+            img.save(img_bytes, format='PNG')
+            img_bytes.seek(0)
+            return img_bytes.getvalue()
+        except Exception as e:
+            logger.error(f"生成文本图片失败: {e}", exc_info=True)
+            raise
+    
+    async def handle_sessions_context_command(self, user_id: str, group_id: str = None):
+        """处理查看会话上下文命令（通过 /sessions context 调用）"""
+        try:
+            # 获取会话上下文
+            if group_id and self.enable_group_conversation:
+                # 群聊统一会话模式
+                context = self.session_manager.get_group_conversation_context(group_id)
+            else:
+                # 获取当前会话ID
+                session_id = self.session_manager.db.get_active_session(user_id, group_id)
+                
+                if not session_id:
+                    await self.send_reply(user_id, "❌ 没有找到当前会话喵~", group_id)
+                    return
+                
+                # 获取会话上下文
+                context = self.session_manager.get_conversation_context(session_id)
+            
+            if not context:
+                await self.send_reply(user_id, "❌ 当前会话没有消息记录喵~", group_id)
+                return
+            
+            # 限制最多MAX_CONTEXT_LENGTH条
+            context = context[-MAX_CONTEXT_LENGTH:]
+            
+            # 格式化上下文文本
+            context_text = "📋 会话上下文：\n\n"
+            for i, msg in enumerate(context, 1):
+                role = msg.get('role', 'unknown')
+                content = msg.get('content', '')
+                
+                if role == 'user':
+                    context_text += content + "\n\n"
+                elif role == 'assistant':
+                    context_text += f"[小喵]: {content}\n\n"
+                else:
+                    context_text += content + "\n\n"
+            
+            # 生成图片
+            try:
+                image_bytes = self._generate_text_image(context_text)
+                # 转换为base64
+                image_base64 = base64.b64encode(image_bytes).decode('ascii')
+                file_value = f"base64://{image_base64}"
+                
+                # 发送图片
+                await self.send_reply(
+                    user_id,
+                    group_id=group_id,
+                    segments=[{
+                        "type": "image",
+                        "data": {"file": file_value, "summary": "[会话上下文]"}
+                    }]
+                )
+            except Exception as e:
+                logger.error(f"生成会话上下文图片失败: {e}", exc_info=True)
+                await self.send_reply(user_id, f"❌ 生成图片失败: {str(e)}", group_id)
+                
+        except Exception as e:
+            logger.error(f"处理会话上下文命令失败: {e}", exc_info=True)
             await self.send_reply(user_id, f"❌ 处理失败: {str(e)}", group_id)
     
     async def handle_cleanup_session_command(self, user_id: str, parts: List[str], group_id: str = None):
