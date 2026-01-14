@@ -4377,29 +4377,80 @@ class WebSocketAPI:
                                 continue
                 else:
                     # Linux/Mac 系统字体路径
-                    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-                    if not os.path.exists(font_path):
-                        font_path = "/System/Library/Fonts/PingFang.ttc"  # macOS
+                    # 优先尝试支持中文的字体
+                    font_paths = [
+                        # macOS字体
+                        "/System/Library/Fonts/PingFang.ttc",
+                        "/System/Library/Fonts/STHeiti Light.ttc",
+                        "/System/Library/Fonts/STHeiti Medium.ttc",
+                        # Linux常见中文字体路径
+                        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                        "/usr/share/fonts/truetype/noto/NotoSansCJK-Medium.ttc",
+                        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                        "/usr/share/fonts/truetype/arphic/uming.ttc",
+                        "/usr/share/fonts/truetype/arphic/ukai.ttc",
+                        # 其他常见路径
+                        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    ]
+                    
+                    font_path = None
+                    for path in font_paths:
+                        if os.path.exists(path):
+                            try:
+                                # 尝试加载字体，验证是否可用
+                                test_font = ImageFont.truetype(path, 20)
+                                font_path = path
+                                logger.info(f"使用字体: {path}")
+                                break
+                            except Exception as e:
+                                logger.debug(f"字体 {path} 加载失败: {e}")
+                                continue
+                    
+                    # 如果找不到字体，使用默认字体
+                    if not font_path:
+                        logger.warning("未找到合适的字体文件，使用默认字体（可能不支持中文和emoji）")
                     
                     # 尝试加载emoji字体
                     emoji_font_paths = [
-                        "/System/Library/Fonts/Apple Color Emoji.ttc",  # macOS
-                        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",  # Linux Noto Color Emoji
-                        "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf",  # Linux Noto Emoji
+                        # macOS
+                        "/System/Library/Fonts/Apple Color Emoji.ttc",
+                        # Linux Noto Emoji字体（多种可能路径）
+                        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+                        "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf",
+                        "/usr/share/fonts/truetype/noto/NotoEmoji-Bold.ttf",
+                        "/usr/share/fonts/opentype/noto/NotoColorEmoji.ttf",
+                        "/usr/share/fonts/opentype/noto/NotoEmoji-Regular.ttf",
+                        # 其他可能的emoji字体路径
+                        "/usr/share/fonts/truetype/noto/NotoSansEmoji-Regular.ttf",
+                        "/usr/share/fonts/truetype/noto/NotoSansEmoji-Bold.ttf",
                     ]
+                    
                     for emoji_path in emoji_font_paths:
                         if os.path.exists(emoji_path):
                             try:
                                 emoji_font = ImageFont.truetype(emoji_path, 20)
+                                logger.info(f"使用emoji字体: {emoji_path}")
                                 break
-                            except Exception:
+                            except Exception as e:
+                                logger.debug(f"Emoji字体 {emoji_path} 加载失败: {e}")
                                 continue
+                    
+                    if not emoji_font:
+                        logger.warning("未找到emoji字体文件，emoji可能无法正确显示")
                 
-                if os.path.exists(font_path):
-                    font = ImageFont.truetype(font_path, 20)
+                if font_path and os.path.exists(font_path):
+                    try:
+                        font = ImageFont.truetype(font_path, 20)
+                    except Exception as e:
+                        logger.warning(f"加载字体 {font_path} 失败: {e}，使用默认字体")
+                        font = ImageFont.load_default()
                 else:
                     font = ImageFont.load_default()
-            except Exception:
+            except Exception as e:
+                logger.error(f"字体加载过程出错: {e}，使用默认字体")
                 font = ImageFont.load_default()
             
             # 检测字符是否为emoji或emoji相关字符

@@ -728,7 +728,19 @@ def cleanup_old_data(days: int = 30):  # 清理30天前的数据
 - 检查图片URL是否有效
 - 查看控制台是否有图片处理错误
 
-#### 6. 触发词不工作
+#### 6. 对话上下文图片显示为方块字符（口口口 / □）
+- 现象：在 Linux 服务器上生成的上下文图片中，中文或 emoji 显示为方块（■ / □），而 Windows 上正常。  
+- 原因：服务器系统缺少支持中文和 emoji 的字体，Pillow 虽然能加载 DejaVuSans 等西文字体，但这些字体没有对应字形，只能画成方块。  
+- 解决方案（以 Ubuntu/Debian 为例）：  
+  ```bash
+  sudo apt-get update
+  sudo apt-get install -y fonts-noto-cjk fonts-wqy-microhei fonts-wqy-zenhei fonts-noto-color-emoji
+  sudo fc-cache -fv
+  ```  
+- 其他发行版请安装等价的 CJK 字体和 Emoji 字体（如 Noto CJK / 文泉驿 / Noto Color Emoji 等），然后重启 QQBot 服务。  
+- 使用 `QQBotDeployment.sh` 在基于 `apt` 的系统部署时，脚本会自动尝试安装上述字体，如自动安装失败，请按上面命令手动执行。
+
+#### 7. 触发词不工作
 - 使用 `/trigger info` 检查配置
 - 确认触发方式已启用
 - 检查消息内容是否匹配触发词

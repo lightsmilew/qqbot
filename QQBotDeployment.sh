@@ -23,6 +23,15 @@ echo "📦 安装 Python3 和 python3-venv..."
 sudo apt update -y
 sudo apt install -y python3 python3-venv
 
+# 1.1 安装中文和 Emoji 字体（用于对话上下文图片渲染）
+echo "🖼  安装中文和 Emoji 字体（fonts-noto-cjk / wqy / fonts-noto-color-emoji）..."
+if command -v apt >/dev/null 2>&1; then
+    sudo apt install -y fonts-noto-cjk fonts-wqy-microhei fonts-wqy-zenhei fonts-noto-color-emoji || \
+        echo "⚠️ 字体自动安装失败，请根据系统手动安装中文和 Emoji 字体。"
+else
+    echo "ℹ️ 当前系统不支持 apt，已跳过字体自动安装，请根据发行版手动安装中文和 Emoji 字体。"
+fi
+
 # 2. 创建虚拟环境（如果不存在）
 if [ ! -d "$VENV_NAME" ]; then
     echo "🔧 创建虚拟环境: $VENV_NAME"

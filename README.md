@@ -81,4 +81,7 @@ python src/main.py
 
 ### 环境要求
 
-- Python 3.7+，能够访问配置中的 WebSocket/HTTP 服务。
+- Python 3.7+，能够访问配置中的 WebSocket/HTTP 服务。  
+- **Linux 字体要求（用于对话上下文图片与 emoji 渲染）**：  
+  - 推荐安装：`fonts-noto-cjk`、`fonts-wqy-microhei`、`fonts-wqy-zenhei`、`fonts-noto-color-emoji`  
+  - 使用 `QQBotDeployment.sh` 时会在基于 `apt` 的系统上自动尝试安装上述字体；其他发行版请参考文档手动安装等价字体。
