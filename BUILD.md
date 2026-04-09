@@ -38,6 +38,8 @@ QQBot/
 │   ├── content_filter.py
 │   ├── http_api.py
 │   ├── trigger_config.py
+│   ├── modules/
+│   │   └── gift/              # 礼包模块（/gift 指令与定时领取，见 config）
 │   └── data/
 │       ├── database.py
 │       └── db_maintenance.py
@@ -97,7 +99,7 @@ QQBot/
 ├── src/                # 源代码目录
 ├── docs/               # 文档（完整使用指南等）
 ├── requirements.txt    # Python依赖项
-├── config_template.py  # 配置模板
+├── config.example.py   # 配置模板（复制为 src/config.py）
 ├── start.bat          # Windows启动脚本（含 venv 创建与激活）
 ├── start.sh           # Linux/Mac启动脚本（含 venv 创建与激活）
 └── README.md          # 使用说明
@@ -116,13 +118,13 @@ pip install -r requirements.txt
 ### 3. 配置设置
 ```bash
 # 复制配置模板
-cp config_template.py src/config.py
+cp config.example.py src/config.py
 
 # 编辑配置文件，至少修改：
 # - WEBSOCKET_URI: 机器人平台 WebSocket 地址（示例：ws://<your-websocket-host>:<port>）
 # - HTTP_URL: HTTP API 地址（示例：http://<your-http-host>:<port>）
 # - MASTER_USER_ID: 主人账号（字符串）
-# 可选：DEEPSEEK_API_KEY、DOUBAO_API_KEY/DOUBAO_MODEL/DOUBAO_BASE_URL 等
+# 可选：DEEPSEEK_API_KEY、DOUBAO_*、GIFT_*（礼包模块开关）、ACCOUNT_COOKIE（QQ 音乐）
 ```
 
 ### 4. 启动运行

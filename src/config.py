@@ -63,18 +63,13 @@ DEFAULT_ADMIN_GROUPS = [
     }
 ]
 
-# Web登录系统配置
-# 邮箱配置（用于发送验证码）
-EMAIL_SENDER = '3826354253@qq.com'  # 发件人邮箱
-EMAIL_PASSWORD = 'qmstedfwiglbccdi'  # 邮箱授权码
-EMAIL_SMTP_SERVER = 'smtp.qq.com'  # SMTP服务器
-EMAIL_SMTP_PORT = 465  # SMTP端口
-EMAIL_SENDER_NAME = '小喵的邮件🐾'  # 发件人名称
-
-# Web服务器配置
-ENABLE_WEB_SERVER = False  # 是否启用Web服务器
-WEB_PORT = 5000  # Web服务器端口
-WEB_HOST = '0.0.0.0'  # Web服务器监听地址
+# 礼包模块（数据库表仍保留；关闭后对应能力不可用）
+# GIFT_MODULE_ENABLED：总开关，为 False 时下面两项均不生效
+# GIFT_BOT_COMMANDS_ENABLED：QQ 指令 /gift
+# GIFT_AUTO_CLAIM_ENABLED：每日定时自动领取全部绑定
+GIFT_MODULE_ENABLED = True
+GIFT_BOT_COMMANDS_ENABLED = True
+GIFT_AUTO_CLAIM_ENABLED = True
 
 # 音乐配置
 ACCOUNT_COOKIE = "uin=1529182157; wxunionid=; music_ignore_pskey=202306271436Hn@vBj; euin=oK4ANK6Fow6k7z**; wxopenid=; ts_uid=7648677869; psrf_qqunionid=79760F38FF1A6C0DB8BAE7CD168A776B; tmeLoginType=2; psrf_qqrefresh_token=76780BD1B00B10791245CA2C118E0F1E; psrf_qqaccess_token=1D750A450C3AC113AC05AEDA0C18B95E; wxrefresh_token=; login_type=1; fqm_sessionid=0061cb05-6eec-4a42-8320-fe7ee3bbae8f; psrf_musickey_createtime=1768122386; qqmusic_key=Q_H_L_63k3N0nXIgQdbHgftJCQBqDkU1-pTy16_m874Q8ACLYZlPYnEH4DuAif_xmDGqgb_EOKu1F_GZR5momXbx4dC12VU; qm_keyst=Q_H_L_63k3N0nXIgQdbHgftJCQBqDkU1-pTy16_m874Q8ACLYZlPYnEH4DuAif_xmDGqgb_EOKu1F_GZR5momXbx4dC12VU; ts_last=y.qq.com/; ptcz=7453489a9cb7c2b579af0ac5e4735b2e06d949627dfbcdd75277115fbe72a1f2; psrf_access_token_expiresAt=1773306386; pgv_info=ssid=s8862326280; RK=g1BKSiFEUV; _qpsvr_localtk=0.3001991983147009; pgv_pvid=8100320808; psrf_qqopenid=40AF47187EA21025C4B405DF3151C4C6; fqm_pvqid=29ac895f-32af-4772-a704-614867c19262"

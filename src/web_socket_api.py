@@ -25,6 +25,7 @@ from config import MASTER_USER_ID
 from config import MASTER_USER_CARD
 from config import SUMMARY_MAX_CONTEXT_LENGTH
 from config import MAX_CONTEXT_LENGTH
+from modules.gift import gift_bot_available, gift_auto_claim_available
 # 获取日志记录器
 logger = get_logger('websocket')
 
@@ -131,8 +132,13 @@ class WebSocketAPI:
         # 启动监听任务
         self._listen_task = asyncio.create_task(self._listen_loop())
         
-        # 启动定时任务（每天凌晨2点执行 gift getall）
-        self._scheduled_task = asyncio.create_task(self._scheduled_claim_all_gifts())
+        # 礼包定时自动领取（可关）
+        if gift_auto_claim_available():
+            self._scheduled_task = asyncio.create_task(self._scheduled_claim_all_gifts())
+            logger.info("⏰ 礼包定时自动领取已启用（每日凌晨执行）")
+        else:
+            self._scheduled_task = None
+            logger.info("ℹ️ 礼包定时自动领取已禁用（config: GIFT_AUTO_CLAIM_ENABLED / GIFT_MODULE_ENABLED）")
         
         try:
             # 从消息队列消费并处理
@@ -167,6 +173,8 @@ class WebSocketAPI:
     
     async def _claim_all_gifts_auto(self):
         """自动领取所有用户绑定的礼包（定时任务调用，不发送回复消息）"""
+        if not gift_auto_claim_available():
+            return
         try:
             # 获取所有用户的礼包绑定
             all_bindings = self.db.get_all_gift_bindings()
@@ -1349,6 +1357,9 @@ class WebSocketAPI:
             
             # 领取礼包命令
             elif cmd == '/gift':
+                if not gift_bot_available():
+                    await self.send_reply(user_id, "❌ 礼包功能未开启。", group_id)
+                    return
                 await self.handle_gift_command(user_id, parts, group_id)
             
             # 音乐命令
@@ -2305,7 +2316,6 @@ class WebSocketAPI:
 /sessions context - 查看当前会话上下文（生成图片）
 /stats - 查看会话统计
 /draw <提示词> - 生成图片
-/gift - 礼包管理
 /music <歌名> - 搜索并发送音乐
 /summary [群号] [条数] - 群聊消息总结"""
             
@@ -2425,32 +2435,7 @@ class WebSocketAPI:
 /donate 或 /打赏 - 发送打赏二维码"""
                 
             elif category == 'gift':
-                user_level = self.db.get_user_level(str(user_id))
-                is_admin = user_level in ['master', 'admin']
-                is_master_for_help = user_level == 'master'
-                
-                help_text = """🎁 礼包领取：
-
-/gift help - 查看教程
-/gift bind <url> [备注] - 绑定URL
-/gift unbind <编号|url|all> - 解绑
-/gift list - 查看列表
-/gift claim <url> - 领取指定URL
-/gift claimall - 批量领取"""
-                
-                if is_admin:
-                    help_text += """
-
-管理员：
-/gift generate [数量] [user_id] - 生成URL"""
-                
-                if is_master_for_help:
-                    help_text += """
-
-主人：
-/gift getall - 领取所有用户礼包
-/gift alllist - 所有用户列表
-/gift delete <url> - 删除绑定"""
+                help_text = "未知分类，使用 /help 查看可用分类"
                 
             elif category == 'music':
                 help_text = """🎵 音乐搜索：
@@ -2562,7 +2547,7 @@ class WebSocketAPI:
 /summary /gsearch /recall /violations
 
 💝 功能命令：
-/draw /donate /gift /music
+/draw /donate /music
 
 👤 用户管理（主人）：
 /manager /friend
@@ -2587,7 +2572,7 @@ class WebSocketAPI:
 /summary /gsearch /recall /violations
 
 💝 功能命令：
-/draw /donate /gift /music
+/draw /donate /music
 
 使用 /help <分类> 查看详情"""
                 else:
@@ -2600,7 +2585,7 @@ class WebSocketAPI:
 /summary /gsearch
 
 💝 功能命令：
-/draw /donate /gift /music
+/draw /donate /music
 
 使用 /help <分类> 查看详情"""
                 
@@ -4003,9 +3988,9 @@ class WebSocketAPI:
                 user_level = self.db.get_user_level(str(user_id))
                 is_master = user_level == 'master'
                 if is_master:
-                    await self.send_reply(user_id, "未知操作，使用 bind/unbind/list/alllist/claim/claimall/getall/delete\n发送 /gift 查看帮助", group_id)
+                    await self.send_reply(user_id, "未知操作。主人可用：bind / unbind / list / alllist / claim / claimall / getall / delete / generate 等子命令。", group_id)
                 else:
-                    await self.send_reply(user_id, "未知操作，使用 bind/unbind/list/claim/claimall\n发送 /gift 查看帮助", group_id)
+                    await self.send_reply(user_id, "未知操作。可用子命令：bind / unbind / list / claim / claimall 等。", group_id)
         except Exception as e:
             logger.error(f"处理领取礼包命令时出错: {e}", exc_info=True)
             await self.send_reply(user_id, "❌ 处理命令时出错，请稍后再试", group_id)

@@ -4,7 +4,6 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import web_socket_api as ws_api
 import asyncio
-import threading
 from config import *
 from logger_config import get_logger
 
@@ -59,26 +58,14 @@ if __name__ == "__main__":
     logger.info(f"📡 WebSocket URI: {WEBSOCKET_URI}")
     logger.info(f"👑 主人账号: {MASTER_USER_ID}")
     logger.info(f"💬 群聊统一会话: {'启用' if ENABLE_GROUP_CONVERSATION else '禁用'}")
-    
-    # 启动Web服务器（在单独线程中运行）
     try:
-        # 检查是否启用Web服务器（从config导入）
-        try:
-            enable_web_server = ENABLE_WEB_SERVER
-        except NameError:
-            # 如果配置不存在，默认启用
-            enable_web_server = True
-        
-        if enable_web_server:
-            import web_server
-            web_server_thread = threading.Thread(target=web_server.run_web_server, daemon=True)
-            web_server_thread.start()
-            logger.info("✅ Web服务器已启动")
-        else:
-            logger.info("ℹ️ Web服务器已禁用（ENABLE_WEB_SERVER=False）")
+        from modules.gift import gift_bot_available, gift_auto_claim_available
+        logger.info(
+            f"🎁 礼包模块: 机器人指令={gift_bot_available()} 定时领取={gift_auto_claim_available()}"
+        )
     except Exception as e:
-        logger.error(f"❌ Web服务器启动失败: {e}", exc_info=True)
-       
+        logger.warning(f"读取礼包模块配置失败: {e}")
+    
     ws_api_instance = ws_api.WebSocketAPI(
         uri=WEBSOCKET_URI, 
         deepseek_api_key=DEEPSEEK_API_KEY,

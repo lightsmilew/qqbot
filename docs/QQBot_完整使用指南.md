@@ -10,19 +10,21 @@
 QQBot/
 ├── src/
 │   ├── main.py                 # 主程序入口
-│   ├── web_socket_api.py       # WebSocket消息处理
-│   ├── model_api.py            # 模型与AI逻辑封装
+│   ├── web_socket_api.py       # WebSocket 消息处理（对接 NapCat 等）
+│   ├── model_api.py            # 模型与 AI 逻辑封装
 │   ├── session_manager.py      # 会话管理
+│   ├── modules/
+│   │   └── gift/               # 礼包模块：/gift 指令、定时自动领取（开关见 config）
 │   ├── data/
 │   │   ├── database.py         # 数据库管理
-│   │   └── db_maintenance.py  # 数据库维护工具
-│   ├── content_filter.py      # 内容过滤和黑名单
-│   ├── http_api.py            # HTTP API接口
-│   ├── tools.py               # 工具函数
-│   ├── trigger_config.py      # 触发词配置
-│   └── config.py              # 配置文件
-├── docs/                      # 文档目录
-└── qqbot_sessions.db          # SQLite数据库文件
+│   │   └── db_maintenance.py   # 数据库维护工具
+│   ├── content_filter.py       # 内容过滤和黑名单
+│   ├── http_api.py             # 对接机器人平台 HTTP API
+│   ├── tools.py                # 工具函数
+│   ├── trigger_config.py       # 触发词配置
+│   └── config.py               # 配置文件
+├── docs/                       # 文档目录
+└── qqbot_sessions.db           # SQLite 数据库文件（路径可在 config 中修改）
 ```
 
 ## 🚀 快速开始
@@ -644,25 +646,21 @@ MASTER_USER_ID = "你的QQ号"
 MASTER_USER_CARD = "浅笑"   # 主人账号群名片
 
 # 机器人配置
-DEFAULT_BOT_CARD = "小喵"     # 默认群名片
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
 # AI 人格配置
 AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]
 DEFAULT_PERSONA = "猫娘"
 
-# 回复表情包概率（0~1）
-STICKER_REPLY_PROB = 0.35
-
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
 
 # 会话与总结配置
 MAX_CONTEXT_LENGTH = 50             # 上下文最大保存条目
-SUMMARY_MAX_CONTEXT_LENGTH = 200    # 总结时使用的最大上下文长度
+SUMMARY_MAX_CONTEXT_LENGTH = 150    # 总结时使用的最大上下文长度
 
 # 触发词与权限配置
-TRIGGER_WORDS = ["小喵", "小御", "bot"]
+TRIGGER_WORDS = ["小喵", "小御"]
 ENABLE_AT_TRIGGER = True
 ENABLE_KEYWORD_TRIGGER = True
 ENABLE_COMMAND_TRIGGER = True
@@ -673,6 +671,14 @@ ALLOWED_USER_IDS = []               # 启用按用户ID触发时的白名单
 ENABLE_CONTENT_FILTER = True
 ENABLE_IMAGE_FILTER = True
 
+# 礼包模块（仅 QQ 内 /gift 与每日定时领取；无 Web 管理端与邮箱注册）
+GIFT_MODULE_ENABLED = True
+GIFT_BOT_COMMANDS_ENABLED = True
+GIFT_AUTO_CLAIM_ENABLED = True
+
+# 音乐功能：QQ 音乐 Cookie（/music 等），从浏览器复制
+ACCOUNT_COOKIE = ""
+
 # 管理员群聊配置
 DEFAULT_ADMIN_GROUPS = [
     {
@@ -681,6 +687,13 @@ DEFAULT_ADMIN_GROUPS = [
     }
 ]
 ```
+
+### 礼包模块说明
+
+- 在 `config.py` 中通过 `GIFT_MODULE_ENABLED` 总开关及 `GIFT_BOT_COMMANDS_ENABLED`、`GIFT_AUTO_CLAIM_ENABLED` 控制。  
+- **QQ 指令**：使用 `/gift` 绑定 URL、列表、领取等（帮助菜单中不展示该命令；直接发送 `/gift` 可查看用法）。  
+- **定时任务**：开启 `GIFT_AUTO_CLAIM_ENABLED` 后，将在每天固定时间尝试自动领取库中已绑定的礼包。  
+- 本项目**不包含**礼包 Web 页面、邮箱验证码注册或 Flask 服务；仅需运行 `python src/main.py`。
 
 ### 会话配置
 ```python

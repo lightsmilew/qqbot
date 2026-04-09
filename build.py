@@ -146,13 +146,13 @@ if not exist .venv (
 )
 
 REM Activate venv
-call .venv\Scripts\activate
+call .venv\\Scripts\\activate
 
 echo Installing dependencies...
 pip install -r requirements.txt
 echo.
 echo Starting bot...
-python src\main.py
+python src\\main.py
 
 endlocal
 '''
@@ -224,44 +224,49 @@ MASTER_USER_ID = ""
 MASTER_USER_CARD = "浅笑"
 
 # 机器人配置
-DEFAULT_BOT_CARD = "小喵"                # 默认群名片
 ENABLE_GROUP_CONVERSATION = True        # 启用群聊统一会话
 
 # 人格配置
 AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]  # 可用人格列表
-DEFAULT_PERSONA = "猫娘"                                    # 默认人格
-
-# 回复表情包概率（0~1）。用于控制每次文本回复后是否追加随机贴纸
-STICKER_REPLY_PROB = 0.35
+DEFAULT_PERSONA = "猫娘"                # 默认人格
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
 
 # 会话配置
-MAX_CONTEXT_LENGTH = 50            # 最大上下文消息数量
+MAX_CONTEXT_LENGTH = 50                 # 最大上下文消息数量
 
 # 总结配置
-SUMMARY_MAX_CONTEXT_LENGTH = 200   # 最大上下文消息数量
+SUMMARY_MAX_CONTEXT_LENGTH = 150        # 总结等功能使用的最大上下文长度
 
 # 触发词配置
-TRIGGER_WORDS = ["小喵", "小御", "bot"]  # 关键词触发词
-ENABLE_AT_TRIGGER = True                 # 启用@触发
-ENABLE_KEYWORD_TRIGGER = True           # 启用关键词触发
-ENABLE_COMMAND_TRIGGER = True           # 启用命令触发
-ENABLE_USER_ID_TRIGGER = False          # 启用用户ID触发
-ALLOWED_USER_IDS = []       # 允许触发回复的用户ID列表
+TRIGGER_WORDS = ["小喵", "小御"]        # 关键词触发词
+ENABLE_AT_TRIGGER = True
+ENABLE_KEYWORD_TRIGGER = True
+ENABLE_COMMAND_TRIGGER = True
+ENABLE_USER_ID_TRIGGER = False
+ALLOWED_USER_IDS = []                   # 启用按用户ID触发时的白名单
 
 # 内容过滤配置
-ENABLE_CONTENT_FILTER = True   # 启用内容过滤
-ENABLE_IMAGE_FILTER = True     # 启用图片过滤
+ENABLE_CONTENT_FILTER = True
+ENABLE_IMAGE_FILTER = True
 
-# 默认管理员群聊配置（可选；示例见下，填写真实群号后启用）
+# 默认管理员群聊配置（填写真实群号）
 DEFAULT_ADMIN_GROUPS = [
     # {
     #     'group_id': '<your-group-id>',
     #     'group_name': '默认管理员群聊'
     # },
 ]
+
+# 礼包模块（仅 QQ 指令 /gift 与定时自动领取；无 Web 端）
+# GIFT_MODULE_ENABLED 为 False 时，下面两项均不生效
+GIFT_MODULE_ENABLED = True
+GIFT_BOT_COMMANDS_ENABLED = True        # /gift 命令
+GIFT_AUTO_CLAIM_ENABLED = True          # 每日定时领取已绑定礼包
+
+# 音乐功能（/music 等）使用的 QQ 音乐 Cookie，从浏览器复制；留空则相关功能可能不可用
+ACCOUNT_COOKIE = ""
 '''
         
         # 使用更直观的示例文件名，避免与真实 config.py 混淆
