@@ -778,10 +778,16 @@ class WebSocketAPI:
                 card=user_card,
                 record_user=not already_in_session,
             )
+            # 人设里多处写「和主人对话」，模型易把当前阅读者当成主人；此处明确听众，避免对群友称呼「主人」
+            audience_block = (
+                "\n\n【听众（必遵）】本条回复会发给「刚才 @ 主人的那位群友」，阅读者不是 "
+                f"{MASTER_USER_CARD}，禁止用「主人」称呼对方，用「你」或中性问候即可。"
+                f"「主人」一词仅用于指代 {MASTER_USER_CARD}（例如说明他可能正忙、稍后才能看消息）。"
+            )
             if self._master_busy_content_in_session(session_messages, content):
-                message_for_model = MASTER_BUSY_REPLY_HINT_IN_CONTEXT
+                message_for_model = audience_block + MASTER_BUSY_REPLY_HINT_IN_CONTEXT
             else:
-                message_for_model = (content or "") + MASTER_BUSY_REPLY_HINT
+                message_for_model = audience_block + (content or "") + MASTER_BUSY_REPLY_HINT
             reply_with_metadata = await asyncio.to_thread(
                 self._invoke_chat_model,
                 image_urls,
