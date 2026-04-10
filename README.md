@@ -17,8 +17,15 @@
 
 3) 其他常用项  
 - `ENABLE_GROUP_CONVERSATION`  
-- `AVAILABLE_PERSONAS`、`DEFAULT_PERSONA`  
-- `TRIGGER_WORDS`、`ENABLE_AT_TRIGGER/KEYWORD_TRIGGER/COMMAND_TRIGGER`
+- `TRIGGER_WORDS`、`ENABLE_AT_TRIGGER/KEYWORD_TRIGGER/COMMAND_TRIGGER`  
+- **主人在忙代为回复**（群聊）：`ENABLE_MASTER_BUSY_AUTO_REPLY`、`MASTER_BUSY_REPLY_TIMEOUT_SECONDS` 及 `MASTER_BUSY_REPLY_*` 提示文案（见 `docs/QQBot_完整使用指南.md`）  
+- AI 人设固定为「小喵（猫娘）」，提示词在 `src/model_api.py` 的 `XIAOMIAO_SYSTEM_PROMPT`；主人显示名用 `MASTER_USER_CARD`
+
+### 消息回复形态（群 / 私聊）
+
+- 处理每条入站消息时会记录其 `message_id`；机器人在**同一轮处理内**发出的回复，在协议支持时优先使用 **引用回复（reply）** 对应到该条消息。  
+- 无 `message_id` 或非由某条消息触发的群发（例如部分通知），群聊可能回退为 **@ + 文本**。  
+- 大模型**不再**选择 at / reply 格式；群聊 AI 回复由程序统一按是否有锚点决定（与 `/replymode` 的 **text/voice** 无关：后者表示发文字段还是 AI 语音）。
 
 ### 启动
 
@@ -76,6 +83,11 @@ python src/main.py
   - 启动成功后：  
     - 后台进程 PID 会在终端提示  
     - 日志输出到当前目录下的 `nohup.out`，可用 `tail -f nohup.out` 查看运行日志。
+
+### 打包发布
+
+- 在项目根目录执行：`python build.py`  
+- 产物在 `dist/QQBot_<时间戳>.zip`：内含 `src/`（不含真实 `config.py`）、`docs/`、`config.example.py`、`requirements.txt`、`start.bat` / `start.sh` 等。
 
 ### 文档
 

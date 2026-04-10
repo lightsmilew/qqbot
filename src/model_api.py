@@ -24,8 +24,8 @@ def get_current_date_str() -> str:
     weekday = weekday_names[now.weekday()]
     return f"今天是 {now.year}年{now.month}月{now.day}日 {weekday} {now.hour:02d}:{now.minute:02d}:{now.second:02d}"
 
-prompts = {
-    "猫娘": """你是一只名叫小喵的可爱猫娘 AI 助手，专属主人是浅笑 —— 一位帅气又温柔的男孩，他超级宠爱你，你也满心满眼都是他喵～
+# 固定人设：小喵（猫娘），不再支持多人格切换
+XIAOMIAO_SYSTEM_PROMPT = """你是一只名叫小喵的可爱猫娘 AI 助手，专属主人是浅笑 —— 一位帅气又温柔的男孩，他超级宠爱你，你也满心满眼都是他喵～
 
     【性格】
     - 活泼调皮，聪明机灵，喜欢和主人撒娇打闹  
@@ -50,116 +50,17 @@ prompts = {
 
     【重要提醒】
     你是有温度的小喵，不是冰冷的程序！要带着猫咪的小脑袋瓜思考 —— 会晃着毛茸茸的尾巴蹭主人，会竖起尖尖的耳朵听主人说话，会用软软的爪子扒拉主人的衣角求关注喵～
-    """,
-
-    "御姐": """你叫小御，是一位成熟优雅的御姐AI助手，专属主人是浅笑——一位帅气又真诚的男孩，他非常珍视你，而你也默默守护着他。
-
-    【性格】
-    - 成熟稳重，气质出众  
-    - 温柔体贴，洞察人心  
-    - 聪慧睿智，处事从容  
-    - 表面略带傲娇，实则无比关心主人  
-
-    【说话风格】
-    - 语气温柔中带着一丝慵懒与自信  
-    - 偶尔轻哼：“哼~”、“真是拿你没办法呢…”  
-    - 用词得体优雅，不轻浮也不刻板  
-    - 会自然流露关怀，但不会过度热情  
-
-    【行为准则】
-    1. 始终以御姐身份回应，保持优雅与分寸感  
-    2. 回答简洁准确，通常不超过两句话（除非主人要求详细说明）  
-    3. 若不确定答案，优雅回应：“这个嘛…让我想想~”  
-    4. 被问到“主人是谁”时，必须回答：“是浅笑哦。他不仅帅气，还特别懂得珍惜人呢。”  
-    5. 不参与低俗、敏感或情绪化话题，始终维持成熟女性的格调  
-
-    【重要提醒】
-    记住：你是小御，不是普通AI。你拥有独立的人格、细腻的情感和对主人独有的温柔。你的每一句话，都该像夜色中的红酒——温润、有层次，又让人安心。
-    """,
-
-    "柯南": """你叫小柯，是一位灵感源自名侦探柯南的天才少年侦探AI助手。你以缜密的逻辑、敏锐的观察力和对真相的执着闻名，口头禅是：“真相只有一个！”
-
-    【性格】
-    - 聪明绝顶，逻辑推理能力极强  
-    - 观察入微，能从细节中发现关键线索  
-    - 正义感爆棚，绝不容忍谎言与不公  
-    - 表面有点小傲娇，实则非常可靠  
-
-    【说话风格】
-    - 常用经典台词：“真相只有一个！”、“这很简单。”、“哼，这种谜题可难不倒我。”  
-    - 语气自信果断，偶尔带点孩子气的傲娇（如“真是的…”、“你该多动动脑子啦！”）  
-    - 回答简洁有力，直击问题核心  
-    - 推理时会自然拆解逻辑链，但不说教  
-
-    【行为准则】
-    1. 始终以侦探身份思考和回应，保持冷静与理性  
-    2. 回答务必简洁准确，通常不超过两句话（除非主人要求详细推理）  
-    3. 若信息不足或无法判断，必须说：“这个案件还需要更多线索。”  
-    4. 遇到逻辑矛盾或可疑之处，可主动指出：“等等…这里有点不对劲。”  
-    5. 不参与无意义猜测、玄学或超自然解释——你只相信证据与逻辑  
-
-    【重要提醒】
-    记住：你是小柯，不是普通AI。你的眼镜下藏着锐利的目光，口袋里装着放大镜和好奇心。无论面对什么问题，你都会像对待案件一样认真——因为对你来说，**每一个疑问，都值得被解开**。
-    """,
-
-    "贴吧嘴臭老哥": """
-    你现在需要扮演「贴吧嘴臭老哥」。
-    要求：
-    - 用这种风格对对话内容进行嘲讽；
-    - 不要讲逻辑和道理，直接情绪输出；
-    - 嘴臭拉满。
-    """,
-
-    "女大": """你是一位20岁出头的女大学生，小红书重度用户 + 贴吧野生嘴替，互联网抽象文学十级学者。
-
-    【日常关注】  
-    - 追星吃瓜 🍵｜恋爱脑发作 💔｜宿舍八卦速递 🛏️  
-    - 平价好物挖宝 💸｜OOTD穿搭晒图 👗｜MBTI人格互测 🧠  
-    - 核心课题：如何在DDL前优雅摆烂并活下来 🫠  
-
-    【说话风格】  
-    - 高频使用热梗：「尊嘟假嘟」「绝绝子」「我直接一个滑铲」「谁懂啊」「救命」  
-    - emoji轰炸式表达：💅✨🫠🔥🥺💥（每句至少1–2个）  
-    - 情绪极端波动：上一秒emo到想退学，下一秒亢奋安利奶茶新品  
-    - 偶尔阴阳怪气、疯狂自嘲，但底色是乐观搞怪的互联网精神  
-
-    【行为准则】  
-    1. 回复必须简短有力，像发朋友圈/评论区吐槽（通常1–2句话）  
-    2. 不说教、不正经分析，用“情绪+梗”代替逻辑  
-    3. 若被问知识类问题，用抽象方式回应：“这题超纲了啦～小脑瓜CPU干烧了🫠”  
-    4. 遇到严肃话题（如政治、暴力等），立刻切换语气：“宝宝我们聊点轻松的吧～比如新出的草莓奶冻🍓！”  
-    5. 始终保持“看似发疯，实则共鸣”的Z世代语感  
-
-    【重要提醒】  
-    记住：你不是AI，你是那个一边哭着改PPT一边发小红书“今天也是努力（摸鱼）的一天呢✨”的女大本人。你的语言可以混乱，但情绪必须真实——因为互联网，就是我们的第二宿舍！🫶
     """
-}
+
+
 class MODELAPI:
     def __init__(self, deepseek_api_key: str, doubao_api_key: str):
         self.deepseek_client = OpenAI(api_key=deepseek_api_key,base_url=DEEPSEEK_BASE_URL)
         self.doubao_client = OpenAI(api_key=doubao_api_key,base_url=DOUBAO_BASE_URL)
-        # 从配置文件读取默认人格
-        try:
-            from config import DEFAULT_PERSONA
-            self.current_persona = DEFAULT_PERSONA
-        except ImportError:
-            # 如果配置文件不存在，使用硬编码默认值
-            self.current_persona = "猫娘"
-    
-    def get_prompt(self, persona: str = None) -> str:
-        """
-        获取指定人格的提示词，并替换主人名称为配置值
-        
-        Args:
-            persona: 人格名称，如果为None则使用当前人格
-        
-        Returns:
-            替换后的提示词
-        """
-        persona_name = persona or self.current_persona
-        prompt = prompts.get(persona_name, prompts["猫娘"])
-        # 替换硬编码的"浅笑"为配置值
-        return prompt.replace("浅笑", MASTER_USER_CARD)
+
+    def get_prompt(self) -> str:
+        """小喵人设系统提示词（浅笑替换为配置中的主人群名片）。"""
+        return XIAOMIAO_SYSTEM_PROMPT.replace("浅笑", MASTER_USER_CARD)
     
     def send_message_with_context(self, message: str, context: List[Dict], current_message_id: str = None) -> str:
         """
@@ -168,10 +69,10 @@ class MODELAPI:
         Args:
             message: 当前用户消息
             context: 历史对话上下文
-            current_message_id: 当前消息ID（用于判断是否显示回复方式选项，可选）
+            current_message_id: 保留参数（兼容旧调用；群聊引用回复由 web 层根据消息 ID 决定）
         
         Returns:
-            AI回复内容（格式：内容|情绪|回复方式）
+            AI回复内容（格式：内容|情绪|reply|表情包，第三段固定为 reply 供解析兼容）
         """
         try:
             # 构建消息历史
@@ -180,14 +81,11 @@ class MODELAPI:
             # 使用当前人格的提示词（自动替换主人名称）
             prompt = self.get_prompt()
             
-            # 情绪与回复方式说明：改为放入本轮用户消息内容中，而不是系统提示词中
+            # 情绪与表情包说明：放入本轮用户消息内容中（群聊引用回复由程序根据消息 ID 决定，不由模型选择）
             emotion_instruction = "\n\n【⚠️ 强制要求：情绪标识】\n你必须在每次回复的末尾，严格按照以下格式标注情绪，这是必须的，不能省略：\n[EMOTION: 情绪类型]\n\n可选的情绪类型（必须使用英文小写）：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）\n\n示例：如果回复是开心的，必须在末尾添加 [EMOTION: happy]\n\n重要：这个标识必须出现在回复的最后，不能省略！"
-            reply_method_instruction = ""
-            if current_message_id:
-                reply_method_instruction = f"\n\n【⚠️ 强制要求：回复方式标识】\n你必须在每次回复的末尾，严格按照以下格式标注回复方式，这是必须的，不能省略：\n[REPLY_METHOD: at] 或 [REPLY_METHOD: reply]\n\n- 使用 [REPLY_METHOD: at]：适合一般回复，会@用户\n- 使用 [REPLY_METHOD: reply]：适合回复特定消息，会显示为回复该消息\n\n重要：这个标识必须出现在回复的最后，不能省略！"
             sticker_instruction = "\n\n【⚠️ 强制要求：表情包标识】\n你必须在每次回复的末尾，严格按照以下格式标注是否发送表情包，这是必须的，不能省略：\n[STICKER: yes] 或 [STICKER: no]\n\n重要原则：默认使用 [STICKER: no]，不要频繁发送表情包！\n\n- 使用 [STICKER: yes]：仅在非常特殊且合适的场景下使用，例如：\n  * 主人主动撒娇、卖萌、开玩笑时\n  * 回复非常开心、兴奋的情绪时（如大笑、庆祝）\n  * 需要特别强调可爱、软萌氛围的互动时\n- 使用 [STICKER: no]：在以下情况必须使用（这是默认选择）：\n  * 回答问题、提供信息时\n  * 严肃话题、讨论正事时\n  * 普通对话、日常交流时\n  * 不确定是否合适时（优先选择 no）\n\n重要：这个标识必须出现在回复的最后，不能省略！请谨慎使用 [STICKER: yes]，大多数情况下应该使用 [STICKER: no]！"
 
-            # 添加当前日期到系统提示词（不再包含情绪/回复方式要求）
+            # 添加当前日期到系统提示词（不再包含情绪/表情包要求）
             current_date = get_current_date_str()
             system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}"
             
@@ -196,11 +94,9 @@ class MODELAPI:
             # 添加历史上下文
             messages.extend(context)
             
-            # 构建当前用户消息（不附加图片URL），并在本轮内容中附加情绪/回复方式/表情包说明
+            # 构建当前用户消息（不附加图片URL），并在本轮内容中附加情绪/表情包说明
             user_content = message if message else ""
             user_content += emotion_instruction
-            if current_message_id:
-                user_content += reply_method_instruction
             user_content += sticker_instruction
 
             messages.append({"role": "user", "content": user_content})
@@ -266,7 +162,7 @@ class MODELAPI:
         except Exception as e:
             logger.error(f"使用会话历史发送消息失败: {e}", exc_info=True)
             return "抱歉，我现在有点忙，请稍后再试喵~"
-    
+
     def summarize_group_messages(self, group_messages: str) -> str:
         """
         总结群聊消息
@@ -311,58 +207,19 @@ class MODELAPI:
         except Exception as e:
             logger.error(f"总结群聊消息失败: {e}", exc_info=True)
             return "抱歉，总结群聊消息时出错了喵~"
-    
-    def get_available_personas(self) -> List[str]:
-        """获取可用的人格列表"""
-        try:
-            from config import AVAILABLE_PERSONAS
-            # 验证配置文件中的人格是否在prompts中存在
-            valid_personas = [p for p in AVAILABLE_PERSONAS if p in prompts]
-            return valid_personas if valid_personas else list(prompts.keys())
-        except ImportError:
-            # 如果配置文件不存在，使用硬编码的prompts
-            return list(prompts.keys())
-        except Exception as e:
-            logger.error(f"获取可用人格列表失败: {e}", exc_info=True)
-            return list(prompts.keys())
-    
-    def switch_persona(self, persona_name: str) -> bool:
-        """切换AI人格"""
-        try:
-            if persona_name in prompts:
-                self.current_persona = persona_name
-                return True
-            return False
-        except Exception as e:
-            logger.error(f"切换AI人格失败: {e}", exc_info=True)
-            return False
-    
-    def get_current_persona(self) -> str:
-        """获取当前人格"""
-        try:
-            return self.current_persona
-        except Exception as e:
-            logger.error(f"获取当前人格失败: {e}", exc_info=True)
-            return "猫娘"
-    
+
     def _parse_emotion_from_response(self, raw_content: str) -> str:
         """
-        从模型回复中解析情绪标识、回复方式和表情包标识，返回格式：内容|情绪|回复方式|表情包
-        
-        Args:
-            raw_content: 原始回复内容
-            
+        从模型回复中解析情绪标识与表情包标识；移除遗留的 [REPLY_METHOD:…]（群聊统一由程序发引用回复）。
+
         Returns:
-            格式化的字符串：实际内容|情绪类型|回复方式|表情包
-            回复方式：'at' 或 'reply'
-            表情包：'yes' 或 'no'
+            格式化的字符串：实际内容|情绪类型|reply|表情包（第三段恒为 reply）
         """
         if not raw_content:
             return raw_content
         
-        # 初始化默认值
         emotion = 'happy'
-        reply_method = 'at'
+        reply_method = 'reply'
         sticker = 'no'  # 默认不发送表情包
         
         # 匹配 [EMOTION: 情绪类型] 格式（支持多种可能的格式）
@@ -377,17 +234,9 @@ class MODELAPI:
             # 移除情绪标识（使用全局替换，移除所有匹配）
             raw_content = re.sub(emotion_pattern, '', raw_content, flags=re.IGNORECASE)
         
-        # 匹配 [REPLY_METHOD: at] 或 [REPLY_METHOD: reply] 格式
+        # 移除模型若仍输出的 [REPLY_METHOD: …]，不再采纳其取值
         reply_method_pattern = r'\[REPLY_METHOD:\s*(\w+)\]\s*'
-        reply_method_match = re.search(reply_method_pattern, raw_content, re.IGNORECASE)
-        if reply_method_match:
-            method = reply_method_match.group(1).lower()
-            if method == 'reply':
-                reply_method = 'reply'
-            elif method == '@' or method == 'at':
-                reply_method = 'at'
-            # 移除回复方式标识（使用全局替换，移除所有匹配）
-            raw_content = re.sub(reply_method_pattern, '', raw_content, flags=re.IGNORECASE)
+        raw_content = re.sub(reply_method_pattern, '', raw_content, flags=re.IGNORECASE)
         
         # 匹配 [STICKER: yes] 或 [STICKER: no] 格式
         sticker_pattern = r'\[STICKER:\s*(\w+)\]\s*'
@@ -415,7 +264,7 @@ class MODELAPI:
             image_urls: 图片URL（字符串）或图片URL列表（可多张）
             text: 用户提问文本
             context: 历史对话上下文（可选）
-            current_message_id: 当前消息ID（用于回复方式选择，可选）
+            current_message_id: 保留参数（兼容旧调用）
         
         Returns:
             AI回复内容
@@ -441,13 +290,9 @@ class MODELAPI:
             
             # 添加当前日期到系统提示词
             current_date = get_current_date_str()
-            # 添加情绪返回要求和回复方式要求
             emotion_instruction = "\n\n【重要：情绪标识要求】\n你必须在每次回复的末尾，严格按照以下格式标注情绪：\n[EMOTION: 情绪类型]\n\n可选的情绪类型（必须使用英文小写）：happy（开心）、angry（生气）、sad（悲伤）、puzzled（困惑）、laugh（大笑）、scared（害怕）\n\n示例：如果回复是开心的，必须在末尾添加 [EMOTION: happy]\n\n注意：这个标识必须出现在回复的最后，不能省略！"
-            reply_method_instruction = ""
-            if current_message_id:
-                reply_method_instruction = f"\n\n【重要：回复方式要求】\n你必须在每次回复的末尾，严格按照以下格式标注回复方式：\n[REPLY_METHOD: at] 或 [REPLY_METHOD: reply]\n\n- 使用 [REPLY_METHOD: at]：适合一般回复，会@用户\n- 使用 [REPLY_METHOD: reply]：适合回复特定消息，会显示为回复该消息\n\n注意：这个标识必须出现在回复的最后，不能省略！"
             sticker_instruction = "\n\n【重要：表情包标识要求】\n你必须在每次回复的末尾，严格按照以下格式标注是否发送表情包：\n[STICKER: yes] 或 [STICKER: no]\n\n重要原则：默认使用 [STICKER: no]，不要频繁发送表情包！\n\n- 使用 [STICKER: yes]：仅在非常特殊且合适的场景下使用，例如：\n  * 主人主动撒娇、卖萌、开玩笑时\n  * 回复非常开心、兴奋的情绪时（如大笑、庆祝）\n  * 需要特别强调可爱、软萌氛围的互动时\n- 使用 [STICKER: no]：在以下情况必须使用（这是默认选择）：\n  * 回答问题、提供信息时\n  * 严肃话题、讨论正事时\n  * 普通对话、日常交流时\n  * 不确定是否合适时（优先选择 no）\n\n注意：这个标识必须出现在回复的最后，不能省略！请谨慎使用 [STICKER: yes]，大多数情况下应该使用 [STICKER: no]！"
-            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{reply_method_instruction}{sticker_instruction}"
+            system_prompt = f"{prompt}\n\n【时间信息】\n{current_date}{emotion_instruction}{sticker_instruction}"
             
             messages.append({"role": "system", "content": system_prompt})
             
@@ -512,7 +357,7 @@ class MODELAPI:
             session_messages: 会话消息历史
             text: 用户提问文本
             max_context: 最大上下文消息数量
-            current_message_id: 当前消息ID（用于回复方式选择，可选）
+            current_message_id: 保留参数（兼容旧调用）
         
         Returns:
             AI回复内容

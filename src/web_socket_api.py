@@ -7,6 +7,8 @@ import random
 import base64
 import requests
 import re
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone, timedelta
 from PIL import Image, ImageDraw, ImageFont
 import io
@@ -19,15 +21,35 @@ from session_manager import SessionManager
 from content_filter import ContentFilter
 from trigger_config import TriggerConfig
 from data.database import DatabaseManager
-from typing import List
+from typing import Any, Dict, List, Optional
 from logger_config import get_logger
 from config import MASTER_USER_ID
 from config import MASTER_USER_CARD
+from config import ENABLE_MASTER_BUSY_AUTO_REPLY
+from config import MASTER_BUSY_REPLY_TIMEOUT_SECONDS
+from config import MASTER_BUSY_REPLY_TEXT
+from config import MASTER_BUSY_REPLY_HINT
+from config import MASTER_BUSY_REPLY_HINT_IN_CONTEXT
 from config import SUMMARY_MAX_CONTEXT_LENGTH
 from config import MAX_CONTEXT_LENGTH
 from modules.gift import gift_bot_available, gift_auto_claim_available
 # 获取日志记录器
 logger = get_logger('websocket')
+
+# 当前正在处理的入站消息 message_id，供 send_reply 统一发「引用回复」
+_REPLY_ANCHOR_MSG_ID: ContextVar[Optional[str]] = ContextVar('_REPLY_ANCHOR_MSG_ID', default=None)
+# send_reply 未显式传入 reply_to_message_id 时使用上下文中的锚点
+_SEND_REPLY_ANCHOR_AUTO = object()
+
+
+@asynccontextmanager
+async def _reply_anchor_scope(message_id):
+    token = _REPLY_ANCHOR_MSG_ID.set(str(message_id) if message_id is not None else None)
+    try:
+        yield
+    finally:
+        _REPLY_ANCHOR_MSG_ID.reset(token)
+
 
 class WebSocketAPI:
     def __init__(self, uri, deepseek_api_key=None, doubao_api_key=None):
@@ -55,6 +77,8 @@ class WebSocketAPI:
         # 待审批的好友请求 {flag: {'user_id': str, 'comment': str, 'time': str}}
         self.pending_friend_requests = {}
         self._scheduled_task = None  # 定时任务
+        # 群聊中 @ 主人后的「主人在忙」延时回复：key = f"{group_id}:{message_id}" -> Task
+        self._master_busy_tasks = {}
         logger.info("✅ WebSocketAPI 初始化完成")
     
     
@@ -282,14 +306,18 @@ class WebSocketAPI:
             self.connection = None
     async def handle_private_message(self, data):
         if data.get('sub_type') != 'friend':
-                return
+            return
         sender = data.get('sender', {})
         user_id = data.get('user_id')
-        
-        # 检查黑名单（黑名单用户禁用所有功能）
         if self.check_function_blacklist(str(user_id), None):
             logger.info(f"黑名单用户{user_id} 已拒绝")
-            return  # 直接返回，不处理任何功能
+            return
+        async with _reply_anchor_scope(data.get('message_id')):
+            await self._handle_private_message_scoped(data)
+
+    async def _handle_private_message_scoped(self, data):
+        sender = data.get('sender', {})
+        user_id = data.get('user_id')
         nickname = sender.get('nickname') or str(sender.get('user_id', ''))
         content = ''
         image_urls = []
@@ -301,7 +329,7 @@ class WebSocketAPI:
         self_id = data.get('self_id')
         for seg in data.get('message', []):
             if seg.get('type') == 'text':
-                content += seg.get('data', {}).get('text', '')
+                content += tl.strip_plain_at_mentions_from_text(seg.get('data', {}).get('text', ''))
             elif seg.get('type') == 'image':
                 img_data = seg.get('data', {})
                 # 必须存在 file 字段，否则报错并跳过
@@ -331,7 +359,7 @@ class WebSocketAPI:
         
         # 如果存在被回复的消息，将其内容附加到当前消息前（用于日志和记录）
         if replied_message_content:
-            content = f"[回复消息: {replied_message_content}] {content}".strip()
+            content = f"[回复消息: {tl.strip_plain_at_mentions_from_text(replied_message_content)}] {content}".strip()
         
         # 获取消息ID
         message_id = data.get('message_id')
@@ -442,72 +470,380 @@ class WebSocketAPI:
         # 调用模型API
         try:
             # 检查是否有图片，如果有图片则调用识图功能
-            if image_urls:
-                reply_with_emotion = self.model_api.analyze_images_with_session(
-                    image_urls=image_urls,
-                    session_messages=session_messages,
-                    text=content
-                )
-            else:
-                # 没有图片时使用普通文本API
-                reply_with_emotion = self.model_api.send_message_with_session(
-                    message=content,
-                    session_messages=session_messages
-                )
+            reply_with_emotion = self._invoke_chat_model(
+                image_urls, session_messages, content, None
+            )
             
-            # 解析内容、情绪、回复方式、表情包标识
-            # 格式：内容|情绪|回复方式|表情包
-            parts = reply_with_emotion.rsplit('|', 3)
-            if len(parts) == 4:
-                reply_content, emotion, reply_method, sticker = parts
-            elif len(parts) == 3:
-                reply_content, emotion, reply_method = parts
-                sticker = 'no'  # 默认不发送表情包
-            elif len(parts) == 2:
-                reply_content, emotion = parts
-                reply_method = 'at'
-                sticker = 'no'  # 默认不发送表情包
-            else:
-                reply_content = reply_with_emotion
-                emotion = 'happy'  # 默认情绪
-                reply_method = 'at'
-                sticker = 'no'  # 默认不发送表情包
-            
-            # 添加助手回复到会话（只保存内容，不包含情绪标识）
+            reply_content, emotion, _reply_method, add_sticker = self._parse_group_model_reply_metadata(
+                reply_with_emotion
+            )
             self.session_manager.add_assistant_message(session_id, user_id, reply_content)
-            
-            # 根据大模型决定是否发送表情包
-            add_sticker = (sticker.lower() == 'yes')
-            # 发送回复（传递情绪信息用于表情包选择）
             await self.send_reply(user_id, reply_content, None, add_sticker=add_sticker, emotion=emotion)
             
         except Exception as e:
             logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
             # 发送错误回复
             await self.send_reply(user_id, "抱歉，我现在有点忙，请稍后再试喵~", None)
-    async def handle_group_message(self,data):
+
+    @staticmethod
+    def _reply_target_id_from_segments(message_segments) -> str:
+        for seg in message_segments or []:
+            if seg.get('type') == 'reply':
+                rid = seg.get('data', {}).get('id')
+                if rid is not None and str(rid).strip():
+                    return str(rid)
+        return ''
+
+    def _segments_contain_at_qq(self, message_segments, target_qq: str, self_id) -> bool:
+        for seg in message_segments or []:
+            if seg.get('type') != 'at':
+                continue
+            qq = seg.get('data', {}).get('qq')
+            if qq is None:
+                continue
+            if self_id is not None and str(qq) == str(self_id):
+                continue
+            if str(qq) == str(target_qq):
+                return True
+        return False
+
+    def _cancel_master_busy_on_master_reply(self, group_id, message_segments):
+        if not group_id:
+            return
+        rid = self._reply_target_id_from_segments(message_segments)
+        if not rid:
+            return
+        key = f"{group_id}:{rid}"
+        task = self._master_busy_tasks.pop(key, None)
+        if task and not task.done():
+            task.cancel()
+
+    @staticmethod
+    def _segments_with_reply_anchor(segments: list, anchor: Optional[str]) -> list:
+        if not anchor or not segments:
+            return segments
+        if segments[0].get('type') == 'reply':
+            return segments
+        return [{"type": "reply", "data": {"id": str(anchor)}}] + list(segments)
+
+    @staticmethod
+    def _parse_group_model_reply_metadata(reply_with_metadata: str):
+        """解析 内容|情绪|回复方式|表情包（第三段仅兼容旧数据；群聊发送不再依赖模型选 at/reply）。"""
+        parts = reply_with_metadata.rsplit('|', 3)
+        if len(parts) == 4:
+            reply_content, emotion, reply_method, sticker = parts
+        elif len(parts) == 3:
+            reply_content, emotion, reply_method = parts
+            sticker = 'no'
+        elif len(parts) == 2:
+            reply_content, emotion = parts
+            reply_method = 'reply'
+            sticker = 'no'
+        else:
+            reply_content = reply_with_metadata
+            emotion = 'happy'
+            reply_method = 'reply'
+            sticker = 'no'
+        if reply_method == '@':
+            reply_method = 'at'
+        elif reply_method not in ['at', 'reply']:
+            reply_method = 'reply'
+        add_sticker = sticker.lower() == 'yes'
+        return reply_content, emotion, reply_method, add_sticker
+
+    def _invoke_chat_model(
+        self,
+        image_urls,
+        session_messages,
+        text: str,
+        current_message_id,
+    ) -> str:
+        if image_urls:
+            return self.model_api.analyze_images_with_session(
+                image_urls=image_urls,
+                session_messages=session_messages,
+                text=text,
+                current_message_id=current_message_id,
+            )
+        return self.model_api.send_message_with_session(
+            message=text,
+            session_messages=session_messages,
+            current_message_id=current_message_id,
+        )
+
+    def _group_session_after_user_turn(
+        self,
+        *,
+        group_id: str,
+        user_id: str,
+        content: str,
+        image_urls,
+        nickname,
+        card,
+        record_user: bool,
+    ):
+        """
+        写入用户群消息（可选）并返回 (session_messages, session_id)。
+        群统一会话时 session_id 为 None；独立会话时为 add_user_message / get_or_create 的 session_id。
+        """
+        session_id = None
+        if record_user:
+            if self.enable_group_conversation:
+                self.session_manager.add_group_message(
+                    user_id=user_id,
+                    content=content,
+                    group_id=group_id,
+                    image_urls=image_urls or None,
+                    nickname=nickname,
+                    card=card,
+                )
+                session_messages = self.session_manager.get_group_conversation_context(group_id)
+            else:
+                session_id = self.session_manager.add_user_message(
+                    user_id=user_id,
+                    content=content,
+                    group_id=group_id,
+                    image_urls=image_urls or None,
+                    session_type='group',
+                    nickname=nickname,
+                    card=card,
+                )
+                session_messages = self.session_manager.get_conversation_context(session_id)
+        else:
+            if self.enable_group_conversation:
+                session_messages = self.session_manager.get_group_conversation_context(group_id)
+            else:
+                session_id = self.session_manager.get_or_create_session(user_id, group_id, 'group')
+                session_messages = self.session_manager.get_conversation_context(session_id)
+        return session_messages, session_id
+
+    @staticmethod
+    def _master_busy_content_in_session(session_messages: List[Dict[str, Any]], content: str) -> bool:
+        """判断会话里是否已包含本次 @ 主人的那条用户正文，避免再拼进当前轮导致重复、模型只回忙。"""
+        needle = (content or "").strip()
+        if not needle:
+            return False
+        for msg in session_messages:
+            if msg.get("role") != "user":
+                continue
+            hay = (msg.get("content") or "").strip()
+            if hay == needle or needle in hay or hay in needle:
+                return True
+        return False
+
+    def _append_group_assistant_message(
+        self, group_id: str, session_id, at_user_id: str, reply_content: str
+    ):
+        if self.enable_group_conversation:
+            self.session_manager.add_group_assistant_message(group_id, reply_content)
+        else:
+            sid = session_id or self.session_manager.get_or_create_session(at_user_id, group_id, 'group')
+            self.session_manager.add_assistant_message(sid, at_user_id, reply_content)
+
+    async def _send_group_model_reply_to_chat(
+        self,
+        group_id: str,
+        at_user_id: str,
+        reply_anchor_message_id,
+        reply_content: str,
+        emotion: str,
+        add_sticker: bool,
+        *,
+        voice_log_prefix: str = "",
+    ):
+        """按 reply_mode 发送群聊模型回复（语音或图文段）；有消息 ID 时统一使用引用回复，否则 @。"""
+        prefix = voice_log_prefix or ""
+
+        if self.reply_mode == 'voice':
+            try:
+                _ = http_api.send_group_ai_record(group_id, self.voice_character, reply_content)
+                try:
+                    parsed = json.loads(_) if _ else {}
+                except Exception:
+                    parsed = {}
+                if isinstance(parsed, dict) and (
+                    (parsed.get('status') and str(parsed.get('status')).lower() != 'ok')
+                    or (parsed.get('retcode') not in [None, 0])
+                ):
+                    logger.error(f"{prefix}发送AI语音返回失败: {_}")
+                    await self.send_reply(
+                        at_user_id,
+                        f"❌ AI语音发送失败：请检查AI语音音色是否正确",
+                        group_id,
+                    )
+            except Exception as e:
+                logger.error(f"{prefix}发送AI语音失败: {e}", exc_info=True)
+                await self.send_reply(
+                    at_user_id,
+                    "❌ AI语音发送失败，请稍后再试",
+                    group_id,
+                )
+            return
+
+        reply_message = []
+        if reply_anchor_message_id:
+            reply_message.append({
+                "type": "reply",
+                "data": {"id": str(reply_anchor_message_id)},
+            })
+        else:
+            reply_message.append({
+                "type": "at",
+                "data": {"qq": str(at_user_id)},
+            })
+        reply_message.append({
+            "type": "text",
+            "data": {"text": reply_content},
+        })
+        await self.send_reply(
+            at_user_id,
+            group_id=group_id,
+            segments=reply_message,
+            add_sticker=add_sticker,
+            emotion=emotion,
+        )
+
+    def _maybe_schedule_master_busy_auto_reply(
+        self,
+        message_segments,
+        message_id,
+        group_id,
+        user_id,
+        self_id,
+        content: str,
+        image_urls,
+        nickname,
+        card,
+        already_in_session: bool,
+    ):
+        if not ENABLE_MASTER_BUSY_AUTO_REPLY or not message_id or not group_id:
+            return
+        if str(user_id) == str(self.master_user_id):
+            return
+        if self_id is not None and str(user_id) == str(self_id):
+            return
+        if not self._segments_contain_at_qq(message_segments, self.master_user_id, self_id):
+            return
+        key = f"{group_id}:{message_id}"
+        if key in self._master_busy_tasks:
+            return
+
+        async def _wait_and_send():
+            try:
+                await asyncio.sleep(MASTER_BUSY_REPLY_TIMEOUT_SECONDS)
+            except asyncio.CancelledError:
+                return
+            if self._master_busy_tasks.pop(key, None) is None:
+                return
+            try:
+                await self._deliver_master_busy_model_reply(
+                    group_id=group_id,
+                    reply_to_message_id=message_id,
+                    reply_target_user_id=user_id,
+                    content=content,
+                    image_urls=image_urls,
+                    nickname=nickname,
+                    card=card,
+                    already_in_session=already_in_session,
+                )
+            except Exception as e:
+                logger.error(f"主人在忙自动回复发送失败: {e}", exc_info=True)
+
+        t = asyncio.create_task(_wait_and_send())
+        self._master_busy_tasks[key] = t
+
+    async def _deliver_master_busy_model_reply(
+        self,
+        group_id,
+        reply_to_message_id,
+        reply_target_user_id,
+        content: str,
+        image_urls,
+        nickname,
+        card,
+        already_in_session: bool,
+    ):
+        """与正常群聊相同的大模型与会话流程，仅在用户消息末尾附加「主人在忙」说明提示。"""
+        is_master = str(reply_target_user_id) == str(self.master_user_id)
+        user_card = MASTER_USER_CARD if is_master else card
+        current_msg_id = str(reply_to_message_id) if reply_to_message_id else None
+
+        try:
+            session_messages, session_id = self._group_session_after_user_turn(
+                group_id=group_id,
+                user_id=reply_target_user_id,
+                content=content,
+                image_urls=image_urls,
+                nickname=nickname,
+                card=user_card,
+                record_user=not already_in_session,
+            )
+            if self._master_busy_content_in_session(session_messages, content):
+                message_for_model = MASTER_BUSY_REPLY_HINT_IN_CONTEXT
+            else:
+                message_for_model = (content or "") + MASTER_BUSY_REPLY_HINT
+            reply_with_metadata = await asyncio.to_thread(
+                self._invoke_chat_model,
+                image_urls,
+                session_messages,
+                message_for_model,
+                current_msg_id,
+            )
+            reply_content, emotion, _, add_sticker = self._parse_group_model_reply_metadata(
+                reply_with_metadata
+            )
+            self._append_group_assistant_message(
+                group_id, session_id, reply_target_user_id, reply_content
+            )
+            await self._send_group_model_reply_to_chat(
+                group_id,
+                str(reply_target_user_id),
+                reply_to_message_id,
+                reply_content,
+                emotion,
+                add_sticker,
+                voice_log_prefix="主人在忙：",
+            )
+        except Exception as e:
+            logger.error(f"主人在忙：大模型回复处理失败: {e}", exc_info=True)
+            await self.send_reply(
+                str(reply_target_user_id),
+                group_id=group_id,
+                segments=[
+                    {"type": "reply", "data": {"id": str(reply_to_message_id)}},
+                    {"type": "text", "data": {"text": MASTER_BUSY_REPLY_TEXT}},
+                ],
+            )
+
+    async def handle_group_message(self, data):
+        sender = data.get('sender', {})
+        user_id = sender.get('user_id')
+        group_id = data.get('group_id')
+        if self.check_function_blacklist(str(user_id), str(group_id)):
+            logger.info(f"黑名单用户{user_id} 群{group_id} 已拒绝")
+            return
+        async with _reply_anchor_scope(data.get('message_id')):
+            await self._handle_group_message_scoped(data)
+
+    async def _handle_group_message_scoped(self, data):
         # 使用新的触发词配置系统
         sender = data.get('sender', {})
         user_id = sender.get('user_id')
         group_id = data.get('group_id')
-        
-        # 检查黑名单（黑名单用户禁用所有功能）
-        if self.check_function_blacklist(str(user_id), str(group_id)):
-            logger.info(f"黑名单用户{user_id} 群{group_id} 已拒绝")
-            return  # 直接返回，不处理任何功能
-        
         self_id = data.get('self_id')
         content = ''
         image_urls = []
         image_names = []
         message_segments = data.get('message', [])
+        if ENABLE_MASTER_BUSY_AUTO_REPLY and str(user_id) == str(self.master_user_id):
+            self._cancel_master_busy_on_master_reply(group_id, message_segments)
         replied_message_id = None
         replied_message_content = None
         
         # 提取消息内容和图片
         for seg in message_segments:
             if seg.get('type') == 'text':
-                content += seg.get('data', {}).get('text', '')
+                content += tl.strip_plain_at_mentions_from_text(seg.get('data', {}).get('text', ''))
             elif seg.get('type') == 'image':
                 img_data = seg.get('data', {})
                 # 必须存在 file 字段，否则报错并跳过
@@ -546,8 +882,6 @@ class WebSocketAPI:
                         if str(at_qq) == str(self.master_user_id):
                             content += f"{MASTER_USER_CARD} "
                         else:
-                            # 否则获取群成员信息
-                            group_id = data.get('group_id')
                             member_info = http_api.get_group_member_info(group_id, at_qq)
                             if member_info:
                                 # 优先使用群名片，其次使用昵称，最后使用QQ号
@@ -566,13 +900,10 @@ class WebSocketAPI:
         
         # 如果存在被回复的消息，将其内容附加到当前消息前（用于日志和记录）
         if replied_message_content:
-            content = f"[回复消息: {replied_message_content}] {content}".strip()
-        
-        sender = data.get('sender', {})
+            content = f"[回复消息: {tl.strip_plain_at_mentions_from_text(replied_message_content)}] {content}".strip()
+
         nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
-        group_id = data.get('group_id')
         group_name = data.get('group_name', '')
-        # 获取消息ID
         message_id = data.get('message_id')
         # 构建显示内容，如果有图片则添加占位符与文件名
         display_content = content
@@ -585,13 +916,6 @@ class WebSocketAPI:
         group_tag = f"[群聊:{group_id}]" if group_id else "[群聊]"
         msg_tag = f"[消息:{message_id}]" if message_id else ""
         logger.info(f"{group_tag}{msg_tag} {group_name} {nickname}: {display_content}")
-        
-        # 自我禁言：除了解禁命令外全部忽略
-        if getattr(self, 'self_muted', False):
-            text = (current_content or '').strip()
-            allow_cmds = ['/botmute']
-            if not (text.startswith('/') and text.split()[0].lower() in allow_cmds):
-                return
 
         # 检查是否为管理员群聊，只有管理员群聊才进行内容过滤
         is_admin_group = self.session_manager.db.is_admin_group(group_id)
@@ -666,10 +990,31 @@ class WebSocketAPI:
                 img_b64 = tl.fetch_image_base64(img_src)
                 if img_b64:
                     self.db.cache_image(img_name or '', img_b64)
-        
-        
-        # 检查触发条件
+
         trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, sender.get('user_id'))
+        text_cmd = (current_content or '').strip()
+        allow_cmds = ['/botmute']
+        self_muted_block = getattr(self, 'self_muted', False) and not (
+            text_cmd.startswith('/') and text_cmd.split()[0].lower() in allow_cmds
+        )
+        already_in_session = trigger_results['should_trigger'] and not self_muted_block
+        self._maybe_schedule_master_busy_auto_reply(
+            message_segments,
+            message_id,
+            group_id,
+            user_id,
+            self_id,
+            content=content,
+            image_urls=image_urls,
+            nickname=sender.get('nickname'),
+            card=sender.get('card'),
+            already_in_session=already_in_session,
+        )
+
+        if self_muted_block:
+            return
+
+        # 检查触发条件（与上方 trigger_results 共用）
         
         # 处理会话管理命令（不@也能触发，但只对特定用户生效）
         if trigger_results['command_trigger']:
@@ -679,169 +1024,47 @@ class WebSocketAPI:
         
         # 检查是否应该触发机器人回复
         if trigger_results['should_trigger']:
-            # 检查是否是主人，如果是主人则替换card为配置的主人群名片
             is_master = str(sender.get('user_id')) == self.master_user_id
             user_card = MASTER_USER_CARD if is_master else sender.get('card')
-            
-            if self.enable_group_conversation:
-                # 使用群聊统一会话模式
-                session_id = self.session_manager.add_group_message(
-                    user_id=sender.get('user_id'),
-                    content=content,
-                    group_id=group_id,
-                    image_urls=image_urls,
-                    nickname=sender.get('nickname'),
-                    card=user_card
-                )
-                
-                # 获取群聊统一会话的对话上下文（包含所有用户的消息）
-                session_messages = self.session_manager.get_group_conversation_context(group_id)
-            else:
-                # 使用传统独立会话模式
-                session_id = self.session_manager.add_user_message(
-                    user_id=sender.get('user_id'),
-                    content=content,
-                    group_id=group_id,
-                    image_urls=image_urls,
-                    session_type='group',
-                    nickname=sender.get('nickname'),
-                    card=user_card
-                )
-                
-                # 获取对话上下文
-                session_messages = self.session_manager.get_conversation_context(session_id)
-            
+
+            session_messages, session_id = self._group_session_after_user_turn(
+                group_id=group_id,
+                user_id=sender.get('user_id'),
+                content=content,
+                image_urls=image_urls,
+                nickname=sender.get('nickname'),
+                card=user_card,
+                record_user=True,
+            )
+
             try:
-                # 获取当前消息ID（用于回复方式选择）
                 current_msg_id = str(message_id) if message_id else None
-                
-                # 检查是否有图片，如果有图片则调用识图功能
-                if image_urls:
-                    reply_with_metadata = self.model_api.analyze_images_with_session(
-                        image_urls=image_urls,
-                        session_messages=session_messages,
-                        text=content,
-                        current_message_id=current_msg_id
-                    )
-                else:
-                    # 没有图片时使用普通文本API
-                    reply_with_metadata = self.model_api.send_message_with_session(
-                        message=content,
-                        session_messages=session_messages,
-                        current_message_id=current_msg_id
-                    )
-                #print(reply_with_metadata)
-                # 解析回复内容、情绪、回复方式、表情包标识
-                # 格式：内容|情绪|回复方式|表情包
-                parts = reply_with_metadata.rsplit('|', 3)
-                if len(parts) == 4:
-                    reply_content, emotion, reply_method, sticker = parts
-                elif len(parts) == 3:
-                    reply_content, emotion, reply_method = parts
-                    sticker = 'no'  # 默认不发送表情包
-                elif len(parts) == 2:
-                    reply_content, emotion = parts
-                    reply_method = 'at'
-                    sticker = 'no'  # 默认不发送表情包
-                else:
-                    reply_content = reply_with_metadata
-                    emotion = 'happy'
-                    reply_method = 'at'
-                    sticker = 'no'  # 默认不发送表情包
-                
-                # 验证回复方式（将@兼容转换为at）
-                if reply_method == '@':
-                    reply_method = 'at'
-                elif reply_method not in ['at', 'reply']:
-                    reply_method = 'at'
-                
-                # 根据大模型决定是否发送表情包
-                add_sticker = (sticker.lower() == 'yes')               
-                # 添加助手回复到会话（只保存内容，不包含情绪标识）
-                if self.enable_group_conversation:
-                    # 使用群聊统一会话模式
-                    self.session_manager.add_group_assistant_message(group_id, reply_content)
-                else:
-                    # 使用传统独立会话模式
-                    self.session_manager.add_assistant_message(session_id, sender.get('user_id'), reply_content)
-                
-                # 根据回复模式发送
-                if self.reply_mode == 'voice':
-                    try:
-                        _ = http_api.send_group_ai_record(group_id, self.voice_character, reply_content)
-                        try:
-                            parsed = json.loads(_) if _ else {}
-                        except Exception:
-                            parsed = {}
-                        # 记录失败状态
-                        if isinstance(parsed, dict) and (
-                            (parsed.get('status') and str(parsed.get('status')).lower() != 'ok')
-                            or (parsed.get('retcode') not in [None, 0])
-                        ):
-                            logger.error(f"发送AI语音返回失败: {_}")
-                            await self.send_reply(
-                                sender.get('user_id'),
-                                f"❌ AI语音发送失败：请检查AI语音音色是否正确",
-                                group_id
-                            )
-                        # 语音发送成功/失败不在此处格式化，保持原样
-                    except Exception as e:
-                        logger.error(f"发送AI语音失败: {e}", exc_info=True)
-                        # 捕获异常也进行提示
-                        await self.send_reply(
-                            sender.get('user_id'),
-                            "❌ AI语音发送失败，请稍后再试",
-                            group_id
-                        )
-                else:
-                    # 构造回复消息段
-                    reply_message = []
-                    
-                    # 根据回复方式添加不同的消息段
-                    if reply_method == 'reply' and message_id:
-                        # 使用reply方式回复（使用当前消息ID）
-                        reply_message.append({
-                            "type": "reply",
-                            "data": {
-                                "id": str(message_id)
-                            }
-                        })
-                    else:
-                        # 使用at方式回复（默认）
-                        reply_message.append({
-                            "type": "at",
-                            "data": {
-                                "qq": sender.get('user_id')
-                            }
-                        })
-                    
-                    # 添加文字内容
-                    reply_message.append({
-                        "type": "text",
-                        "data": {
-                            "text": reply_content
-                        }
-                    })
-                    #print(reply_message)
-                    # 统一封装发送（按既定段，避免二次加表情包）
-                    await self.send_reply(
-                        sender.get('user_id'),
-                        group_id=group_id,
-                        segments=reply_message,
-                        add_sticker=add_sticker,
-                        emotion=emotion
-                    )
-                
+                reply_with_metadata = self._invoke_chat_model(
+                    image_urls,
+                    session_messages,
+                    content,
+                    current_msg_id,
+                )
+                reply_content, emotion, _, add_sticker = self._parse_group_model_reply_metadata(
+                    reply_with_metadata
+                )
+                self._append_group_assistant_message(
+                    group_id, session_id, sender.get('user_id'), reply_content
+                )
+                await self._send_group_model_reply_to_chat(
+                    group_id,
+                    sender.get('user_id'),
+                    message_id,
+                    reply_content,
+                    emotion,
+                    add_sticker,
+                )
             except Exception as e:
                 logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
-                # 发送错误回复（统一封装）
                 await self.send_reply(
                     sender.get('user_id'),
+                    "抱歉，我现在有点忙，请稍后再试喵~",
                     group_id=group_id,
-                    segments=[
-                        {"type": "at", "data": {"qq": sender.get('user_id')}},
-                        {"type": "text", "data": {"text": "抱歉，我现在有点忙，请稍后再试喵~"}}
-                    ]
                 )
     
     def check_permission(self, user_id: str, permission: str) -> bool:
@@ -915,7 +1138,475 @@ class WebSocketAPI:
             bool: 如果用户在账号黑名单中返回True，否则返回False
         """
         return self.content_filter.check_account_blacklist(str(user_id), str(group_id) if group_id else None)
-    
+
+    async def _ensure_permission(self, user_id: str, group_id, permission: str) -> bool:
+        if self.check_permission(user_id, permission):
+            return True
+        await self.send_reply(user_id, self.get_permission_denied_message(permission), group_id)
+        return False
+
+    async def _cmd_sessions(self, user_id: str, parts: List[str], group_id: str = None):
+        if len(parts) > 1:
+            sub_cmd = parts[1].lower()
+            if sub_cmd == 'clear':
+                await self.handle_cleanup_session_command(user_id, parts, group_id)
+            elif sub_cmd == 'context':
+                await self.handle_sessions_context_command(user_id, group_id)
+            else:
+                await self.send_reply(
+                    user_id,
+                    "用法：/sessions [clear [all] | context]\n示例：/sessions context",
+                    group_id,
+                )
+            return
+        sessions = self.session_manager.get_user_sessions(user_id, 5)
+        if sessions:
+            session_list = "📋 最近的会话：\n"
+            for i, session in enumerate(sessions, 1):
+                session_type = "群聊" if session['group_id'] else "私聊"
+                session_list += f"{i}. {session_type} - {session['message_count']}条消息\n"
+        else:
+            session_list = "没有找到会话记录喵~"
+        await self.send_reply(user_id, session_list, group_id)
+
+    async def _cmd_voices(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        if len(parts) >= 2 and parts[1].lower() == 'set':
+            if len(parts) < 3:
+                await self.send_reply(
+                    user_id,
+                    f"用法：/voices set <音色名>\n当前音色：{self.voice_character}",
+                    group_id,
+                )
+                return
+            self.voice_character = ' '.join(parts[2:])
+            await self.send_reply(
+                user_id, f"✅ 已切换AI语音音色为：{self.voice_character}", group_id
+            )
+            return
+        if len(parts) >= 2 and parts[1].lower() in ('current', 'status'):
+            await self.send_reply(
+                user_id,
+                f"当前AI语音音色：{self.voice_character}\n"
+                f"用法：/voices set <音色名>，发送 /voices 查看可用列表",
+                group_id,
+            )
+            return
+        try:
+            chat_type = 1 if group_id else 0
+            gid = int(group_id) if group_id else 0
+            text = http_api.get_ai_characters(group_id=gid, chat_type=chat_type)
+            await self.send_reply(user_id, text or '（空响应）', group_id)
+        except Exception as e:
+            logger.error(f"获取AI音色失败: {e}", exc_info=True)
+            await self.send_reply(user_id, "❌ 获取AI音色失败，请稍后再试", group_id)
+
+    async def _cmd_replymode(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        mode = parts[1].lower() if len(parts) > 1 else ''
+        if mode not in ['text', 'voice']:
+            await self.send_reply(user_id, "用法：/replymode text|voice", group_id)
+            return
+        self.reply_mode = mode
+        await self.send_reply(user_id, f"✅ 已切换回复模式为：{mode}", group_id)
+
+    async def _cmd_gsearch(self, user_id: str, parts: List[str], group_id: str = None):
+        try:
+            if len(parts) < 2:
+                await self.send_reply(user_id, "用法：/gsearch <关键词> [群号] [条数]", group_id)
+                return
+            keyword = parts[1]
+            target_group_id = group_id
+            count = 100
+            if len(parts) >= 3:
+                if parts[2].isdigit() and len(parts[2]) >= 5:
+                    target_group_id = parts[2]
+                elif parts[2].isdigit():
+                    count = max(10, min(int(parts[2]), 200))
+            if len(parts) >= 4 and parts[3].isdigit():
+                count = max(10, min(int(parts[3]), 200))
+            if not target_group_id:
+                await self.send_reply(
+                    user_id, "请在群聊中使用或显式提供群号：/gsearch 关键词 群号 [条数]", group_id
+                )
+                return
+            response = http_api.get_group_msg_history(target_group_id, count=count)
+            messages = response.get('data', {}).get('messages', [])
+            matches = []
+            for msg in messages:
+                sender = msg.get('sender', {})
+                nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
+                content = tl.text_from_segments(msg.get('message', []))
+                if content and (keyword.lower() in content.lower()):
+                    matches.append(f"[{nickname}] {content}")
+            if not matches:
+                result_text = f"🔍 未在最近{count}条中找到包含『{keyword}』的消息"
+            else:
+                show = matches[:20]
+                result_text = "🔍 关键词匹配（最多显示20条）：\n" + "\n".join(show)
+                if len(matches) > 20:
+                    result_text += f"\n... 还有 {len(matches)-20} 条未显示"
+            await self.send_reply(user_id, result_text, group_id)
+        except Exception as e:
+            logger.error(f"群聊搜索失败: {e}", exc_info=True)
+            await self.send_reply(user_id, "❌ 搜索失败，请稍后再试喵~", group_id)
+
+    async def _cmd_summary(self, user_id: str, parts: List[str], group_id: str = None):
+        try:
+            target_group_id = group_id
+            count = SUMMARY_MAX_CONTEXT_LENGTH
+            if len(parts) > 1:
+                if parts[1].isdigit() and len(parts[1]) >= 5:
+                    target_group_id = parts[1]
+                    if len(parts) > 2 and parts[2].isdigit():
+                        count = max(1, min(int(parts[2]), 100))
+                elif parts[1].isdigit():
+                    count = max(1, min(int(parts[1]), 100))
+            if not target_group_id:
+                await self.send_reply(
+                    user_id, "用法：/summary [群号] [条数]\n示例：/summary 123456789 50", group_id
+                )
+                return
+            await self.send_reply(user_id, "⏳ 正在总结消息，请稍候喵~", group_id)
+
+            async def process_summary():
+                try:
+                    response = http_api.get_group_msg_history(target_group_id, count=count)
+                    history_message = tl.extract_group_messages_for_summary(response)
+                    model_response = self.model_api.summarize_group_messages(history_message)
+                    await self.send_reply(
+                        user_id,
+                        group_id=group_id,
+                        segments=[{"type": "text", "data": {"text": model_response}}],
+                    )
+                except (websockets.ConnectionClosed, websockets.ConnectionClosedError) as e:
+                    logger.warning(f"总结命令执行时连接已关闭: {e}")
+                except Exception as e:
+                    logger.error(f"总结命令失败: {e}", exc_info=True)
+                    try:
+                        await self.send_reply(user_id, "❌ 总结失败，请稍后再试喵~", group_id)
+                    except (websockets.ConnectionClosed, websockets.ConnectionClosedError):
+                        logger.warning("发送错误消息时连接已关闭，跳过发送")
+
+            asyncio.create_task(process_summary())
+        except Exception as e:
+            logger.error(f"总结命令初始化失败: {e}", exc_info=True)
+            try:
+                await self.send_reply(user_id, "❌ 总结命令初始化失败，请稍后再试喵~", group_id)
+            except (websockets.ConnectionClosed, websockets.ConnectionClosedError):
+                logger.warning("发送错误消息时连接已关闭，跳过发送")
+
+    async def _cmd_donate(self, user_id: str, group_id: str = None):
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        image_path = os.path.join(current_dir, "images", "WeChatPay.jpg")
+        if not os.path.exists(image_path):
+            logger.error(f"打赏图片文件不存在: {image_path}")
+            await self.send_reply(user_id, "❌ 打赏图片文件不存在，请联系管理员喵~", group_id)
+            return
+        try:
+            with open(image_path, 'rb') as f:
+                b64 = base64.b64encode(f.read()).decode('ascii')
+            file_value = f"base64://{b64}"
+        except Exception as e:
+            logger.error(f"读取打赏图片失败: {e}", exc_info=True)
+            await self.send_reply(user_id, "❌ 打赏图片读取失败，请稍后再试喵~", group_id)
+            return
+        msg_payload = [
+            {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
+            {"type": "text", "data": {"text": "\n💝 感谢打赏喵~"}},
+        ]
+        await self.send_reply(user_id, group_id=group_id, segments=msg_payload)
+
+    async def _cmd_draw(self, user_id: str, command: str, parts: List[str], group_id: str = None):
+        if len(parts) < 2:
+            await self.send_reply(user_id, "使用方法：/draw <提示词>", group_id)
+            return
+        prompt = command[len('/draw'):].strip()
+        if not prompt:
+            await self.send_reply(user_id, "请提供提示词，例如：/draw 可爱猫娘头像，二次元", group_id)
+            return
+        image_result = self.model_api.generate_image(prompt)
+        if isinstance(image_result, str) and (
+            image_result.startswith("http://") or image_result.startswith("https://")
+        ):
+            await self.send_reply(
+                user_id,
+                group_id=group_id,
+                segments=[{"type": "image", "data": {"file": image_result, "summary": "[图片]"}}],
+            )
+        else:
+            await self.send_reply(user_id, f"❌ 生成图片失败：{image_result}", group_id)
+
+    async def _cmd_violations(self, user_id: str, parts: List[str], group_id: str = None):
+        target_user = parts[1] if len(parts) > 1 else None
+        violations = self.content_filter.get_violations(target_user, group_id, 50)
+        if violations:
+            if target_user:
+                title = f"📋 违规记录（用户: {target_user}）：\n"
+            else:
+                scope = f"群 {group_id}" if group_id else "全部范围"
+                title = f"📋 违规记录（所有人，{scope}）：\n"
+            lines = []
+            for i, v in enumerate(violations[:20], 1):
+                user_part = f"用户:{v.get('user_id','?')} " if not target_user else ""
+                time_part = f" 时间:{v.get('created_at','')}" if v.get('created_at') else ""
+                lines.append(f"{i}. {user_part}[{v['violation_type']}] {v['content']}{time_part}")
+            violation_text = title + "\n".join(lines)
+            if len(violations) > 20:
+                violation_text += f"\n... 还有 {len(violations)-20} 条未显示"
+        else:
+            violation_text = "没有找到违规记录喵~"
+        await self.send_reply(user_id, violation_text, group_id)
+
+    async def _cmd_recall(self, user_id: str, parts: List[str], group_id: str = None):
+        if len(parts) < 2:
+            target_user = None
+            target_group = group_id
+            recalls = self.db.get_recall_records(target_user, target_group, 20)
+            if recalls:
+                recall_text = f"📋 撤回记录（群组: {target_group or '私聊'}）：\n"
+                for i, r in enumerate(recalls[:10], 1):
+                    recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
+                    recall_text += f"   内容: {r['content']}\n"
+                    recall_text += f"   时间: {r['created_at']}\n\n"
+            else:
+                recall_text = "没有找到撤回记录喵~"
+            await self.send_reply(user_id, recall_text, group_id)
+            return
+        action = parts[1].lower()
+        if action in ('msg', 'message'):
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/recall msg <消息ID>", group_id)
+                return
+            message_id = parts[2]
+            recall_info = self.session_manager.db.get_recall_by_message_id(message_id)
+            if recall_info:
+                recall_text = "📋 撤回消息详情：\n"
+                recall_text += f"消息ID: {message_id}\n"
+                recall_text += f"用户ID: {recall_info['user_id']}\n"
+                recall_text += f"群组ID: {recall_info['group_id'] or '私聊'}\n"
+                recall_text += f"撤回时间: {recall_info['created_at']}\n"
+                recall_text += f"原始内容: {recall_info['content']}"
+            else:
+                recall_text = f"未找到消息ID {message_id} 的撤回记录喵~"
+            await self.send_reply(user_id, recall_text, group_id)
+        elif action == 'user':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "使用方法：/recall user <用户ID>", group_id)
+                return
+            target_user = parts[2]
+            target_group = group_id
+            recalls = self.db.get_recall_records(target_user, target_group, 20)
+            if recalls:
+                recall_text = f"📋 撤回记录（用户: {target_user}, 群组: {target_group or '私聊'}）：\n"
+                for i, r in enumerate(recalls[:10], 1):
+                    recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
+                    recall_text += f"   内容: {r['content']}\n"
+                    recall_text += f"   时间: {r['created_at']}\n\n"
+            else:
+                recall_text = "没有找到撤回记录喵~"
+            await self.send_reply(user_id, recall_text, group_id)
+        else:
+            await self.send_reply(user_id, "使用方法：/recall [msg <消息ID>|user <用户ID>]", group_id)
+
+    async def _cmd_filter_stats(self, user_id: str, parts: List[str], group_id: str = None):
+        if len(parts) > 1 and parts[1] == 'stats':
+            stats = self.content_filter.get_filter_stats()
+            stats_text = f"""📊 过滤统计：
+黑名单用户：{stats['blacklist_count']}人
+违禁词数量：{stats['banned_words_count']}个
+总违规记录：{stats['total_violations']}条
+今日违规：{stats['today_violations']}条"""
+            await self.send_reply(user_id, stats_text, group_id)
+        else:
+            await self.send_reply(user_id, "使用 /filter stats 查看统计信息", group_id)
+
+    async def _cmd_push(self, user_id: str, parts: List[str], group_id: str = None):
+        if len(parts) < 2:
+            return
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        sub_cmd = parts[1].lower()
+        if sub_cmd == 'delete' and len(parts) > 2:
+            delete_type = parts[2].lower()
+            if delete_type == 'cache':
+                await self.handle_push_delete_command(user_id, group_id)
+            elif delete_type == 'logs':
+                await self.handle_cleanup_logs_command(user_id, parts, group_id)
+            else:
+                await self.send_reply(
+                    user_id,
+                    "❌ 未知的删除类型，使用 /push delete cache 清空缓存 或 /push delete logs [天数] 清理日志",
+                    group_id,
+                )
+        elif sub_cmd == 'delete':
+            await self.send_reply(
+                user_id, "❌ 请指定删除类型：/push delete cache 或 /push delete logs [天数]", group_id
+            )
+        elif sub_cmd == 'cookie':
+            await self.handle_push_cookie_command(user_id, parts, group_id)
+        else:
+            await self.send_reply(
+                user_id,
+                "❌ 未知的子命令，使用 /push delete cache 清空缓存、/push delete logs [天数] 清理日志 或 /push cookie <cookie值> 更新Cookie",
+                group_id,
+            )
+
+    async def _cmd_pull(self, user_id: str, parts: List[str], group_id: str = None):
+        if len(parts) < 2:
+            return
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        sub_cmd = parts[1].lower()
+        if sub_cmd == 'logs':
+            date_param = parts[2] if len(parts) > 2 else None
+            await self.handle_pull_logs_command(user_id, date_param, group_id)
+        elif sub_cmd == 'message':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "❌ 请提供消息ID，格式：/pull message [消息ID]", group_id)
+                return
+            await self.handle_pull_message_command(user_id, parts[2], group_id)
+        elif sub_cmd == 'image':
+            if len(parts) < 3:
+                await self.send_reply(user_id, "❌ 请提供文件名，格式：/pull image [文件名]", group_id)
+                return
+            await self.handle_pull_image_command(user_id, parts[2], group_id)
+        else:
+            await self.send_reply(user_id, "❌ 未知的子命令，使用 /pull logs /pull message 或 /pull image", group_id)
+
+    async def _cmd_stats(self, user_id: str, group_id: str = None):
+        stats = self.session_manager.get_session_stats(user_id)
+        stats_text = f"""📊 会话统计：
+总会话数：{stats['total_sessions']}
+活跃会话：{stats['active_sessions']}
+总消息数：{stats['total_messages']}
+最后活跃：{stats['last_active'] or '无'}"""
+        await self.send_reply(user_id, stats_text, group_id)
+
+    async def _cmd_botmute(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        mode = parts[1].lower() if len(parts) > 1 else ''
+        turn_on = mode == 'on'
+        turn_off = mode == 'off'
+        if not (turn_on or turn_off):
+            await self.send_reply(user_id, "用法：/botmute on|off", group_id)
+            return
+        if turn_on:
+            self.self_muted = True
+            await self.send_reply(user_id, "🔇 已开启自我禁言：除了解禁命令外不再响应", group_id)
+        else:
+            self.self_muted = False
+            await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
+
+    async def _cmd_blacklist(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
+        if not await self._ensure_permission(user_id, group_id, 'blacklist'):
+            return
+        await self.handle_blacklist_command(user_id, parts, group_id, data)
+
+    async def _cmd_word(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'word'):
+            return
+        await self.handle_word_command(user_id, parts, group_id)
+
+    async def _cmd_trigger(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        await self.handle_trigger_command(user_id, parts, group_id)
+
+    async def _cmd_group(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        await self.handle_group_command(user_id, parts, group_id)
+
+    async def _cmd_banned(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
+        if not await self._ensure_permission(user_id, group_id, 'banned'):
+            return
+        await self.handle_banned_image_command(user_id, parts, group_id, data)
+
+    async def _cmd_admin(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        await self.handle_admin_group_command(user_id, parts, group_id)
+
+    async def _cmd_mute(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
+        is_self_mute = False
+        if len(parts) > 1:
+            target_token = parts[1]
+            is_self_mute = (target_token.lower() == 'me') or (target_token == str(user_id))
+        if not is_self_mute and not await self._ensure_permission(user_id, group_id, 'ban'):
+            return
+        await self.handle_mute_command(user_id, parts, group_id, data)
+
+    async def _cmd_unmute(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
+        if not await self._ensure_permission(user_id, group_id, 'ban'):
+            return
+        await self.handle_unmute_command(user_id, parts, group_id, data)
+
+    async def _cmd_manager(self, user_id: str, parts: List[str], group_id: str = None, data: dict = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        await self.handle_manager_command(user_id, parts, group_id, data)
+
+    async def _cmd_friend(self, user_id: str, parts: List[str], group_id: str = None):
+        if not await self._ensure_permission(user_id, group_id, 'master'):
+            return
+        await self.handle_friend_command(user_id, parts, group_id)
+
+    async def _cmd_gift(self, user_id: str, parts: List[str], group_id: str = None):
+        if not gift_bot_available():
+            await self.send_reply(user_id, "❌ 礼包功能未开启。", group_id)
+            return
+        await self.handle_gift_command(user_id, parts, group_id)
+
+    async def _cmd_music(self, user_id: str, parts: List[str], group_id: str = None):
+        await self.handle_music_command(user_id, parts, group_id)
+
+    async def _dispatch_session_command(
+        self, cmd: str, user_id: str, command: str, parts: List[str], group_id, data: dict
+    ) -> bool:
+        """已知命令返回 True；未知命令返回 False（由上层决定是否静默忽略）。"""
+        if cmd in ('/recall', '/recalls'):
+            recall_parts = ['/recall'] + parts[1:] if cmd == '/recalls' else parts
+            await self._cmd_recall(user_id, recall_parts, group_id)
+            return True
+
+        routes = {
+            '/help': lambda: self.handle_help_command(user_id, parts, group_id),
+            '/botmute': lambda: self._cmd_botmute(user_id, parts, group_id),
+            '/sessions': lambda: self._cmd_sessions(user_id, parts, group_id),
+            '/stats': lambda: self._cmd_stats(user_id, group_id),
+            '/voices': lambda: self._cmd_voices(user_id, parts, group_id),
+            '/replymode': lambda: self._cmd_replymode(user_id, parts, group_id),
+            '/gsearch': lambda: self._cmd_gsearch(user_id, parts, group_id),
+            '/summary': lambda: self._cmd_summary(user_id, parts, group_id),
+            '/donate': lambda: self._cmd_donate(user_id, group_id),
+            '/draw': lambda: self._cmd_draw(user_id, command, parts, group_id),
+            '/blacklist': lambda: self._cmd_blacklist(user_id, parts, group_id, data),
+            '/word': lambda: self._cmd_word(user_id, parts, group_id),
+            '/violations': lambda: self._cmd_violations(user_id, parts, group_id),
+            '/filter': lambda: self._cmd_filter_stats(user_id, parts, group_id),
+            '/trigger': lambda: self._cmd_trigger(user_id, parts, group_id),
+            '/group': lambda: self._cmd_group(user_id, parts, group_id),
+            '/banned': lambda: self._cmd_banned(user_id, parts, group_id, data),
+            '/admin': lambda: self._cmd_admin(user_id, parts, group_id),
+            '/mute': lambda: self._cmd_mute(user_id, parts, group_id, data),
+            '/unmute': lambda: self._cmd_unmute(user_id, parts, group_id, data),
+            '/manager': lambda: self._cmd_manager(user_id, parts, group_id, data),
+            '/friend': lambda: self._cmd_friend(user_id, parts, group_id),
+            '/gift': lambda: self._cmd_gift(user_id, parts, group_id),
+            '/music': lambda: self._cmd_music(user_id, parts, group_id),
+            '/push': lambda: self._cmd_push(user_id, parts, group_id),
+            '/pull': lambda: self._cmd_pull(user_id, parts, group_id),
+        }
+        fn = routes.get(cmd)
+        if fn is None:
+            return False
+        await fn()
+        return True
+
     async def handle_session_command(self, user_id: str, command: str, nickname: str, group_id: str = None, data: dict = None):
         """处理会话管理命令"""
         # 检查黑名单（黑名单用户禁用所有功能）
@@ -931,496 +1622,10 @@ class WebSocketAPI:
             # 自我禁言状态下，仅允许处理解禁命令
             if getattr(self, 'self_muted', False) and cmd not in ['/botmute']:
                 return
-            
-            if cmd == '/help':
-                await self.handle_help_command(user_id, parts, group_id)
-                
-            elif cmd in ['/botmute']:
-                # 仅主人可控制自我禁言
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                # /botmute on|off
-                mode = parts[1].lower() if len(parts) > 1 else ''
-                turn_on = mode == 'on'
-                turn_off = mode == 'off'
-                if not (turn_on or turn_off):
-                    await self.send_reply(user_id, "用法：/botmute on|off", group_id)
-                    return
-                if turn_on:
-                    self.self_muted = True
-                    await self.send_reply(user_id, "🔇 已开启自我禁言：除了解禁命令外不再响应", group_id)
-                else:
-                    self.self_muted = False
-                    await self.send_reply(user_id, "🔔 已关闭自我禁言，恢复正常响应", group_id)
 
-            elif cmd == '/sessions':
-                # 支持子命令：/sessions [clear [all] | context]
-                if len(parts) > 1:
-                    sub_cmd = parts[1].lower()
-                    if sub_cmd == 'clear':
-                        await self.handle_cleanup_session_command(user_id, parts, group_id)
-                    elif sub_cmd == 'context':
-                        await self.handle_sessions_context_command(user_id, group_id)
-                    else:
-                        await self.send_reply(user_id, "用法：/sessions [clear [all] | context]\n示例：/sessions context", group_id)
-                else:
-                    # 默认显示会话列表
-                    sessions = self.session_manager.get_user_sessions(user_id, 5)
-                    if sessions:
-                        session_list = "📋 最近的会话：\n"
-                        for i, session in enumerate(sessions, 1):
-                            session_type = "群聊" if session['group_id'] else "私聊"
-                            session_list += f"{i}. {session_type} - {session['message_count']}条消息\n"
-                    else:
-                        session_list = "没有找到会话记录喵~"
-                    
-                    await self.send_reply(user_id, session_list, group_id)
-                
-            elif cmd == '/stats':
-                stats = self.session_manager.get_session_stats(user_id)
-                stats_text = f"""📊 会话统计：
-总会话数：{stats['total_sessions']}
-活跃会话：{stats['active_sessions']}
-总消息数：{stats['total_messages']}
-最后活跃：{stats['last_active'] or '无'}"""
-                
-                await self.send_reply(user_id, stats_text, group_id)
-                
-            elif cmd == '/voices':
-                # 仅主人可用
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
+            if not await self._dispatch_session_command(cmd, user_id, command, parts, group_id, data):
+                if command.startswith('/'):
                     return
-                try:
-                    chat_type = 1 if group_id else 0
-                    gid = int(group_id) if group_id else 0
-                    text = http_api.get_ai_characters(group_id=gid, chat_type=chat_type)
-                    await self.send_reply(user_id, text or '（空响应）', group_id)
-                except Exception as e:
-                    logger.error(f"获取AI音色失败: {e}", exc_info=True)
-                    await self.send_reply(user_id, "❌ 获取AI音色失败，请稍后再试", group_id)
-
-            elif cmd == '/replymode':
-                # 仅主人可切换回复模式：text/voice
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                mode = parts[1].lower() if len(parts) > 1 else ''
-                if mode not in ['text', 'voice']:
-                    await self.send_reply(user_id, "用法：/replymode text|voice", group_id)
-                    return
-                self.reply_mode = mode
-                await self.send_reply(user_id, f"✅ 已切换回复模式为：{mode}", group_id)
-
-            
-                
-            elif cmd =='/gsearch':
-                # 群聊历史关键词搜索：/gsearch <关键词> [群号] [条数]
-                try:
-                    if len(parts) < 2:
-                        await self.send_reply(user_id, "用法：/gsearch <关键词> [群号] [条数]", group_id)
-                        return
-                    keyword = parts[1]
-                    target_group_id = group_id
-                    # 拉取最近100条消息
-                    count = 100
-                    # 解析可选参数
-                    if len(parts) >= 3:
-                        if parts[2].isdigit() and len(parts[2]) >= 5:
-                            target_group_id = parts[2]
-                        elif parts[2].isdigit():
-                            count = max(10, min(int(parts[2]), 200))
-                    if len(parts) >= 4 and parts[3].isdigit():
-                        count = max(10, min(int(parts[3]), 200))
-                    if not target_group_id:
-                        await self.send_reply(user_id, "请在群聊中使用或显式提供群号：/gsearch 关键词 群号 [条数]", group_id)
-                        return
-                    # 拉取群历史并筛选
-                    response = http_api.get_group_msg_history(target_group_id, count=count)
-                    messages = response.get('data', {}).get('messages', [])
-                    matches = []
-                    for msg in messages:
-                        sender = msg.get('sender', {})
-                        nickname = sender.get('card') or sender.get('nickname') or str(sender.get('user_id', ''))
-                        content = ''
-                        for seg in msg.get('message', []):
-                            if seg.get('type') == 'text':
-                                content += seg.get('data', {}).get('text', '')
-                        if content and (keyword.lower() in content.lower()):
-                            matches.append(f"[{nickname}] {content}")
-                    if not matches:
-                        result_text = f"🔍 未在最近{count}条中找到包含『{keyword}』的消息"
-                    else:
-                        show = matches[:20]
-                        result_text = "🔍 关键词匹配（最多显示20条）：\n" + "\n".join(show)
-                        if len(matches) > 20:
-                            result_text += f"\n... 还有 {len(matches)-20} 条未显示"
-                    await self.send_reply(user_id, result_text, group_id)
-                except Exception as e:
-                    logger.error(f"群聊搜索失败: {e}", exc_info=True)
-                    await self.send_reply(user_id, "❌ 搜索失败，请稍后再试喵~", group_id)
-
-            elif cmd == '/summary':
-                # 群聊总结功能（命令触发）- 异步处理，不阻塞其他消息
-                try:
-                    target_group_id = group_id
-                    count = SUMMARY_MAX_CONTEXT_LENGTH
-                    # 支持两种参数顺序：/summary [群号] [条数] 或 /summary [条数]
-                    if len(parts) > 1:
-                        # 如果第一个参数是纯数字且长度>=5，则优先当群号
-                        if parts[1].isdigit() and len(parts[1]) >= 5:
-                            target_group_id = parts[1]
-                            if len(parts) > 2 and parts[2].isdigit():
-                                count = max(1, min(int(parts[2]), 100))
-                        else:
-                            # 否则当作条数
-                            if parts[1].isdigit():
-                                count = max(1, min(int(parts[1]), 100))
-                    # 如果没有上下文群号且未提供目标群号，则提示
-                    if not target_group_id:
-                        await self.send_reply(user_id, "用法：/summary [群号] [条数]\n示例：/summary 123456789 50", group_id)
-                        return
-                    
-                    # 立即发送"正在处理"提示，然后异步执行总结
-                    await self.send_reply(user_id, "⏳ 正在总结消息，请稍候喵~", group_id)
-                    
-                    # 创建异步任务处理总结，不阻塞当前消息处理
-                    async def process_summary():
-                        try:
-                            response = http_api.get_group_msg_history(target_group_id, count=count)
-                            history_message = tl.extract_group_messages_for_summary(response)
-                            model_response = self.model_api.summarize_group_messages(history_message)
-                            await self.send_reply(
-                                user_id,
-                                group_id=group_id,
-                                segments=[{"type": "text", "data": {"text": model_response}}]
-                            )
-                        except (websockets.ConnectionClosed, websockets.ConnectionClosedError) as e:
-                            logger.warning(f"总结命令执行时连接已关闭: {e}")
-                            # 连接已关闭，不再尝试发送错误消息
-                        except Exception as e:
-                            logger.error(f"总结命令失败: {e}", exc_info=True)
-                            try:
-                                await self.send_reply(user_id, "❌ 总结失败，请稍后再试喵~", group_id)
-                            except (websockets.ConnectionClosed, websockets.ConnectionClosedError):
-                                logger.warning("发送错误消息时连接已关闭，跳过发送")
-                    
-                    # 创建异步任务，不等待完成
-                    asyncio.create_task(process_summary())
-                    
-                except Exception as e:
-                    logger.error(f"总结命令初始化失败: {e}", exc_info=True)
-                    try:
-                        await self.send_reply(user_id, "❌ 总结命令初始化失败，请稍后再试喵~", group_id)
-                    except (websockets.ConnectionClosed, websockets.ConnectionClosedError):
-                        logger.warning("发送错误消息时连接已关闭，跳过发送")
-            
-            elif cmd == '/donate':
-                # 使用本地图片文件发送打赏二维码，并附加感谢文本
-                # 获取图片文件的绝对路径
-                current_dir = os.path.dirname(os.path.abspath(__file__))
-                image_path = os.path.join(current_dir, "images", "WeChatPay.jpg")
-                
-                # 检查文件是否存在
-                if not os.path.exists(image_path):
-                    logger.error(f"打赏图片文件不存在: {image_path}")
-                    await self.send_reply(user_id, "❌ 打赏图片文件不存在，请联系管理员喵~", group_id)
-                    return
-                
-                # 使用 base64 协议发送图片
-                try:
-                    with open(image_path, 'rb') as f:
-                        b64 = base64.b64encode(f.read()).decode('ascii')
-                    file_value = f"base64://{b64}"
-                except Exception as e:
-                    logger.error(f"读取打赏图片失败: {e}", exc_info=True)
-                    await self.send_reply(user_id, "❌ 打赏图片读取失败，请稍后再试喵~", group_id)
-                    return
-                
-                msg_payload = [
-                    {"type": "image", "data": {"file": file_value, "summary": "[图片]"}},
-                    {"type": "text", "data": {"text": "\n💝 感谢打赏喵~"}}
-                ]
-                await self.send_reply(user_id, group_id=group_id, segments=msg_payload)
-
-            elif cmd == '/draw':
-                if len(parts) < 2:
-                    await self.send_reply(user_id, "使用方法：/draw <提示词>", group_id)
-                    return
-                prompt = command[len('/draw'):].strip()
-                if not prompt:
-                    await self.send_reply(user_id, "请提供提示词，例如：/draw 可爱猫娘头像，二次元", group_id)
-                    return
-                image_result = self.model_api.generate_image(prompt)
-                # 校验是否为可用URL，不合法则以文本返回错误
-                if isinstance(image_result, str) and (
-                    image_result.startswith("http://") or image_result.startswith("https://")
-                ):
-                    # 以图片消息发送（OneBot 段），不直接发送文本URL；使用统一封装
-                    await self.send_reply(
-                        user_id,
-                        group_id=group_id,
-                        segments=[{
-                            "type": "image",
-                            "data": {"file": image_result, "summary": "[图片]"}
-                        }]
-                    )
-                else:
-                    # 返回的不是合法URL，作为错误文本回复
-                    await self.send_reply(user_id, f"❌ 生成图片失败：{image_result}", group_id)
-                
-            # 黑名单管理命令
-            elif cmd == '/blacklist':
-                if not self.check_permission(user_id, 'blacklist'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
-                    return
-                await self.handle_blacklist_command(user_id, parts, group_id, data)
-                
-            # 违禁词管理命令
-            elif cmd == '/word':
-                if not self.check_permission(user_id, 'word'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
-                    return
-                await self.handle_word_command(user_id, parts, group_id)
-                
-            # 违规记录查询
-            elif cmd == '/violations':
-                # /violations [用户ID] — 不指定时列出所有人的记录（默认当前群）
-                target_user = parts[1] if len(parts) > 1 else None
-                violations = self.content_filter.get_violations(target_user, group_id, 50)
-
-                if violations:
-                    if target_user:
-                        title = f"📋 违规记录（用户: {target_user}）：\n"
-                    else:
-                        scope = f"群 {group_id}" if group_id else "全部范围"
-                        title = f"📋 违规记录（所有人，{scope}）：\n"
-                    lines = []
-                    for i, v in enumerate(violations[:20], 1):
-                        user_part = f"用户:{v.get('user_id','?')} " if not target_user else ""
-                        time_part = f" 时间:{v.get('created_at','')}" if v.get('created_at') else ""
-                        lines.append(f"{i}. {user_part}[{v['violation_type']}] {v['content']}{time_part}")
-                    violation_text = title + "\n".join(lines)
-                    if len(violations) > 20:
-                        violation_text += f"\n... 还有 {len(violations)-20} 条未显示"
-                else:
-                    violation_text = "没有找到违规记录喵~"
-
-                await self.send_reply(user_id, violation_text, group_id)
-                
-            # 撤回记录查询（统一 /recall 和 /recalls）
-            elif cmd == '/recall':
-                # 如果没有参数，查询撤回记录列表
-                if len(parts) < 2:
-                    target_user = None
-                    target_group = group_id
-                    recalls = self.db.get_recall_records(target_user, target_group, 20)
-                    
-                    if recalls:
-                        recall_text = f"📋 撤回记录（群组: {target_group or '私聊'}）：\n"
-                        for i, r in enumerate(recalls[:10], 1):
-                            recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
-                            recall_text += f"   内容: {r['content']}\n"
-                            recall_text += f"   时间: {r['created_at']}\n\n"
-                    else:
-                        recall_text = "没有找到撤回记录喵~"
-                    
-                    await self.send_reply(user_id, recall_text, group_id)
-                else:
-                    action = parts[1].lower()
-                    
-                    if action == 'msg' or action == 'message':
-                        # /recall msg <消息ID> - 通过消息ID查询撤回内容
-                        if len(parts) < 3:
-                            await self.send_reply(user_id, "使用方法：/recall msg <消息ID>", group_id)
-                            return
-                        
-                        message_id = parts[2]
-                        recall_info = self.session_manager.db.get_recall_by_message_id(message_id)
-                        
-                        if recall_info:
-                            recall_text = f"📋 撤回消息详情：\n"
-                            recall_text += f"消息ID: {message_id}\n"
-                            recall_text += f"用户ID: {recall_info['user_id']}\n"
-                            recall_text += f"群组ID: {recall_info['group_id'] or '私聊'}\n"
-                            recall_text += f"撤回时间: {recall_info['created_at']}\n"
-                            recall_text += f"原始内容: {recall_info['content']}"
-                        else:
-                            recall_text = f"未找到消息ID {message_id} 的撤回记录喵~"
-                        
-                        await self.send_reply(user_id, recall_text, group_id)
-                    elif action == 'user':
-                        # /recall user <用户ID> - 查询指定用户的撤回记录
-                        if len(parts) < 3:
-                            await self.send_reply(user_id, "使用方法：/recall user <用户ID>", group_id)
-                            return
-                        
-                        target_user = parts[2]
-                        target_group = group_id  # 只查询当前群
-                        recalls = self.db.get_recall_records(target_user, target_group, 20)
-                        
-                        if recalls:
-                            recall_text = f"📋 撤回记录（用户: {target_user}, 群组: {target_group or '私聊'}）：\n"
-                            for i, r in enumerate(recalls[:10], 1):
-                                recall_text += f"{i}. 用户: {r['user_id']}, 消息ID: {r['message_id']}\n"
-                                recall_text += f"   内容: {r['content']}\n"
-                                recall_text += f"   时间: {r['created_at']}\n\n"
-                        else:
-                            recall_text = "没有找到撤回记录喵~"
-                        
-                        await self.send_reply(user_id, recall_text, group_id)
-                    else:
-                        await self.send_reply(user_id, "使用方法：/recall [msg <消息ID>|user <用户ID>]", group_id)
-                
-            # 过滤统计
-            elif cmd == '/filter':
-                if len(parts) > 1 and parts[1] == 'stats':
-                    stats = self.content_filter.get_filter_stats()
-                    stats_text = f"""📊 过滤统计：
-黑名单用户：{stats['blacklist_count']}人
-违禁词数量：{stats['banned_words_count']}个
-总违规记录：{stats['total_violations']}条
-今日违规：{stats['today_violations']}条"""
-                    await self.send_reply(user_id, stats_text, group_id)
-                else:
-                    await self.send_reply(user_id, "使用 /filter stats 查看统计信息", group_id)
-            
-            # AI人格管理命令（仅主人）
-            elif cmd == '/persona':
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                await self.handle_persona_command(user_id, parts, group_id)
-                
-            # 触发词管理命令（仅主人）
-            elif cmd == '/trigger':
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                await self.handle_trigger_command(user_id, parts, group_id)
-                
-            # 群聊统一会话管理命令（仅主人）
-            elif cmd == '/group':
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                await self.handle_group_command(user_id, parts, group_id)
-                
-                
-            # 违禁图片管理命令（管理员或主人）
-            elif cmd == '/banned':
-                if not self.check_permission(user_id, 'banned'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
-                    return
-                await self.handle_banned_image_command(user_id, parts, group_id, data)
-                
-            # 管理员群聊管理命令（仅主人）
-            elif cmd == '/admin':
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                await self.handle_admin_group_command(user_id, parts, group_id)
-            
-            # 禁言命令
-            elif cmd == '/mute':
-                # 允许用户自禁言（/mute me <秒> 或 /mute <自己ID> <秒>）无需管理员权限
-                is_self_mute = False
-                if len(parts) > 1:
-                    target_token = parts[1]
-                    is_self_mute = (target_token.lower() == 'me') or (target_token == str(user_id))
-                if not is_self_mute and not self.check_permission(user_id, 'ban'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
-                    return
-                await self.handle_mute_command(user_id, parts, group_id, data)
-            
-            # 解除禁言命令
-            elif cmd == '/unmute':
-                if not self.check_permission(user_id, 'ban'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('admin'), group_id)
-                    return
-                await self.handle_unmute_command(user_id, parts, group_id, data)
-            
-            # 管理员用户管理命令（仅主人）
-            elif cmd == '/manager':
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                await self.handle_manager_command(user_id, parts, group_id, data)
-            
-            # 好友请求审批命令（仅主人）
-            elif cmd == '/friend':
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                await self.handle_friend_command(user_id, parts, group_id)
-            
-            # 领取礼包命令
-            elif cmd == '/gift':
-                if not gift_bot_available():
-                    await self.send_reply(user_id, "❌ 礼包功能未开启。", group_id)
-                    return
-                await self.handle_gift_command(user_id, parts, group_id)
-            
-            # 音乐命令
-            elif cmd == '/music':
-                await self.handle_music_command(user_id, parts, group_id)
-            
-            # 推送/缓存管理命令（仅主人）
-            elif cmd == '/push' and len(parts) > 1:
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                
-                sub_cmd = parts[1].lower()
-                
-                if sub_cmd == 'delete' and len(parts) > 2:
-                    delete_type = parts[2].lower()
-                    if delete_type == 'cache':
-                        await self.handle_push_delete_command(user_id, group_id)
-                    elif delete_type == 'logs':
-                        await self.handle_cleanup_logs_command(user_id, parts, group_id)
-                    else:
-                        await self.send_reply(user_id, "❌ 未知的删除类型，使用 /push delete cache 清空缓存 或 /push delete logs [天数] 清理日志", group_id)
-                elif sub_cmd == 'delete':
-                    await self.send_reply(user_id, "❌ 请指定删除类型：/push delete cache 或 /push delete logs [天数]", group_id)
-                elif sub_cmd == 'cookie':
-                    await self.handle_push_cookie_command(user_id, parts, group_id)
-                else:
-                    await self.send_reply(user_id, "❌ 未知的子命令，使用 /push delete cache 清空缓存、/push delete logs [天数] 清理日志 或 /push cookie <cookie值> 更新Cookie", group_id)
-            
-            # 拉取命令（仅主人）
-            elif cmd == '/pull' and len(parts) > 1:
-                if not self.check_permission(user_id, 'master'):
-                    await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                    return
-                
-                sub_cmd = parts[1].lower()
-                
-                if sub_cmd == 'logs':
-                    # 解析日期参数（可选）：/pull logs [YYYY-MM-DD]
-                    date_param = parts[2] if len(parts) > 2 else None
-                    await self.handle_pull_logs_command(user_id, date_param, group_id)
-                elif sub_cmd == 'message':
-                    # 解析消息ID参数：/pull message [消息ID]
-                    if len(parts) < 3:
-                        await self.send_reply(user_id, "❌ 请提供消息ID，格式：/pull message [消息ID]", group_id)
-                        return
-                    message_id = parts[2]
-                    await self.handle_pull_message_command(user_id, message_id, group_id)
-                elif sub_cmd == 'image':
-                    # 解析文件名参数：/pull image [文件名]
-                    if len(parts) < 3:
-                        await self.send_reply(user_id, "❌ 请提供文件名，格式：/pull image [文件名]", group_id)
-                        return
-                    file_name = parts[2]
-                    await self.handle_pull_image_command(user_id, file_name, group_id)
-                else:
-                    await self.send_reply(user_id, "❌ 未知的子命令，使用 /pull logs /pull message 或 /pull image", group_id)
-            
-            # 使用/开头但不是支持的命令，不发送提示信息，直接返回
-            elif command.startswith('/'):
-                return
                 
         except (websockets.ConnectionClosed, websockets.ConnectionClosedError) as e:
             logger.warning(f"处理会话命令时连接已关闭: {e}")
@@ -1447,56 +1652,76 @@ class WebSocketAPI:
         except Exception as e:
             logger.error(f"撤回消息失败: {e}", exc_info=True)
     
-    async def send_reply(self, user_id: str, message: str = "", group_id: str = None,
-                         segments: list = None, add_sticker: bool = False, emotion: str = 'happy'):
-        """发送回复消息（不附加表情包）"""
+    async def send_reply(
+        self,
+        user_id: str,
+        message: str = "",
+        group_id: str = None,
+        segments: list = None,
+        add_sticker: bool = False,
+        emotion: str = 'happy',
+        reply_to_message_id=_SEND_REPLY_ANCHOR_AUTO,
+    ):
+        """发送回复。群/私聊在存在入站 message_id 上下文（或显式 reply_to_message_id）时优先使用引用回复。"""
+        if reply_to_message_id is _SEND_REPLY_ANCHOR_AUTO:
+            anchor = _REPLY_ANCHOR_MSG_ID.get()
+        elif reply_to_message_id is None:
+            anchor = None
+        else:
+            anchor = str(reply_to_message_id)
         try:
-            # 如果提供了自定义段，直接发送，并按需单独附加表情包
             if segments is not None:
+                out = self._segments_with_reply_anchor(segments, anchor)
                 if group_id:
                     payload = {
                         "action": "send_group_msg",
-                        "params": {"group_id": group_id, "message": segments}
+                        "params": {"group_id": group_id, "message": out},
                     }
                 else:
                     payload = {
                         "action": "send_private_msg",
-                        "params": {"user_id": user_id, "message": segments}
+                        "params": {"user_id": user_id, "message": out},
                     }
                 await self.send(payload)
-                # 仅在允许时随机发送贴纸
                 if add_sticker:
                     await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
                 return
 
             if group_id:
-                # 群聊回复：第一条发送文字（含@），表情包单独发送第二条
-                text_segments = [{
-                    "type": "at",
-                    "data": {"qq": user_id}
-                }, {
-                    "type": "text",
-                    "data": {"text": message}
-                }]
+                if anchor:
+                    text_segments = [
+                        {"type": "reply", "data": {"id": str(anchor)}},
+                        {"type": "text", "data": {"text": message}},
+                    ]
+                else:
+                    text_segments = [
+                        {"type": "at", "data": {"qq": user_id}},
+                        {"type": "text", "data": {"text": message}},
+                    ]
                 text_reply = {
                     "action": "send_group_msg",
-                    "params": {
-                        "group_id": group_id,
-                        "message": text_segments
-                    }
+                    "params": {"group_id": group_id, "message": text_segments},
                 }
                 await self.send(text_reply)
                 if add_sticker:
                     await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
             else:
-                # 私聊回复：第一条发送文字，表情包单独发送第二条
-                text_reply = {
-                    "action": "send_private_msg",
-                    "params": {
-                        "user_id": user_id,
-                        "message": message
+                if anchor:
+                    text_reply = {
+                        "action": "send_private_msg",
+                        "params": {
+                            "user_id": user_id,
+                            "message": [
+                                {"type": "reply", "data": {"id": str(anchor)}},
+                                {"type": "text", "data": {"text": message}},
+                            ],
+                        },
                     }
-                }
+                else:
+                    text_reply = {
+                        "action": "send_private_msg",
+                        "params": {"user_id": user_id, "message": message},
+                    }
                 await self.send(text_reply)
                 if add_sticker:
                     await self._send_random_sticker(user_id=user_id, group_id=group_id, emotion=emotion)
@@ -2249,56 +2474,6 @@ class WebSocketAPI:
         else:
             await self.send_reply(user_id, "未知操作，使用 add/remove/list", group_id)
     
-    async def handle_persona_command(self, user_id: str, parts: List[str], group_id: str = None):
-        """处理AI人格命令"""
-        if len(parts) < 2:
-            await self.send_reply(user_id, "使用方法：/persona list/switch/current/character", group_id)
-            return
-        
-        action = parts[1].lower()
-        
-        if action == 'list':
-            personas = self.model_api.get_available_personas()
-            persona_text = "🤖 可用AI人格：\n"
-            for i, persona in enumerate(personas, 1):
-                persona_text += f"{i}. {persona}\n"
-            persona_text += "\n使用 /persona switch <人格名> 切换人格"
-            await self.send_reply(user_id, persona_text, group_id)
-            
-        elif action == 'switch':
-            if len(parts) < 3:
-                await self.send_reply(user_id, "请提供人格名称，使用 /persona list 查看可用人格", group_id)
-                return
-            
-            persona_name = parts[2]
-            if self.model_api.switch_persona(persona_name):
-                await self.send_reply(user_id, f"已切换到 {persona_name} 人格喵~", group_id)
-            else:
-                await self.send_reply(user_id, f"人格 '{persona_name}' 不存在，使用 /persona list 查看可用人格", group_id)
-                
-        elif action == 'current':
-            current_persona = self.model_api.get_current_persona()
-            # 构建显示信息
-            info_lines = [f"当前AI人格：{current_persona}"]
-            info_lines.append(f"当前AI音色：{self.voice_character}")
-            info_lines.append(f"回复模式：{self.reply_mode}")
-            info_text = "\n".join(info_lines)
-            await self.send_reply(user_id, info_text, group_id)
-
-        elif action == 'character':
-            # 仅主人可查看/切换AI语音音色
-            if not self.check_permission(user_id, 'master'):
-                await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
-                return
-            if len(parts) < 3:
-                await self.send_reply(user_id, f"当前AI语音音色：{self.voice_character}\n用法：/persona character <音色名>", group_id)
-                return
-            self.voice_character = ' '.join(parts[2:])
-            await self.send_reply(user_id, f"✅ 已切换AI语音音色为：{self.voice_character}", group_id)
-
-        else:
-            await self.send_reply(user_id, "未知操作，使用 list/switch/current/character", group_id)
-    
     async def handle_help_command(self, user_id: str, parts: List[str], group_id: str = None):
         """处理帮助命令（所有用户包括管理员都可以使用）"""
         user_level = self.db.get_user_level(str(user_id))
@@ -2334,10 +2509,9 @@ class WebSocketAPI:
                 help_text += """
 
 👑 主人：
-/persona - AI人格管理
 /trigger - 触发词管理
 /replymode - 切换回复模式（文本/语音）
-/voices - 查看AI音色列表
+/voices - AI 音色列表与设置
 /botmute - 机器人自我禁言
 /group - 群聊管理
 /admin - 管理员群管理
@@ -2366,7 +2540,7 @@ class WebSocketAPI:
             is_admin = user_level in ['master', 'admin']
             
             # 检查权限，普通用户只能查看部分帮助
-            if category in ['persona', 'trigger', 'group', 'admin', 'manager', 'voice', 'friend']:
+            if category in ['trigger', 'group', 'admin', 'manager', 'voice', 'friend']:
                 if not is_master:
                     await self.send_reply(user_id, self.get_permission_denied_message('master'), group_id)
                     return
@@ -2396,14 +2570,6 @@ class WebSocketAPI:
 
 类型: exact/contains/regex
 严重程度: warning/mute/block"""
-                
-            elif category == 'persona':
-                help_text = """🤖 AI人格（仅主人）：
-
-/persona list - 查看人格
-/persona switch <人格名> - 切换人格
-/persona current - 当前人格
-/persona character <音色名> - 切换音色"""
                 
             elif category == 'data':
                 help_text = """📊 数据查询：
@@ -2517,9 +2683,9 @@ class WebSocketAPI:
                 help_text = """🎙️ 语音模式（仅主人）：
 
 /replymode text|voice - 切换回复模式
-/voices - 获取可用AI音色列表
-/persona character <音色名> - 切换AI语音音色
-/persona character - 显示当前AI语音音色"""
+/voices - 获取可用 AI 音色列表
+/voices current - 当前音色
+/voices set <音色名> - 切换 AI 语音音色"""
                 
             elif category == 'all':
                 if is_master:
@@ -2532,7 +2698,7 @@ class WebSocketAPI:
 /blacklist /word /violations /recall /filter stats
 
 🤖 AI相关（主人）：
-/persona /trigger /replymode /voices /botmute
+/trigger /replymode /voices /botmute
 
 👥 群聊管理（主人）：
 /group /admin /manager

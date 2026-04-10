@@ -10,47 +10,36 @@ from logger_config import get_logger
 # 获取日志记录器
 logger = get_logger('main')
 
+
+def _spawn_ws_task(label: str, coro):
+    """并发执行 WebSocket 消息处理协程，统一捕获异常写日志。"""
+    async def _run():
+        try:
+            await coro
+        except Exception as e:
+            logger.error(f"处理{label}时出错: {e}", exc_info=True)
+
+    asyncio.create_task(_run())
+
+
 def create_message_handler(ws_api_instance):
     """创建消息处理函数，绑定 ws_api 实例"""
     async def handle_web_message(data):
-        # 处理心跳信息防止连接断开
         if data.get('post_type') == 'meta_event':
             return
-        # 处理通知消息
-        elif data.get('post_type') == 'notice':   
-            # 为通知消息创建任务，允许并发处理
-            async def handle_notice():
-                try:
-                    await ws_api_instance.handle_notice_message(data)
-                except Exception as e:
-                    logger.error(f"处理通知消息时出错: {e}", exc_info=True)
-            asyncio.create_task(handle_notice())
-        elif data.get('post_type') == 'request':
-            # 处理请求消息（如加群请求、好友请求等）
-            async def handle_request():
-                try:
-                    await ws_api_instance.handle_request_message(data)
-                except Exception as e:
-                    logger.error(f"处理请求消息时出错: {e}", exc_info=True)
-            asyncio.create_task(handle_request())
-        elif data.get('message_type') == 'private':
-            # 为私聊消息创建任务，允许并发处理
-            async def handle_private():
-                try:
-                    await ws_api_instance.handle_private_message(data)
-                except Exception as e:
-                    logger.error(f"处理私聊消息时出错: {e}", exc_info=True)
-            asyncio.create_task(handle_private())
-        elif data.get('message_type') == 'group':
-            # 为群聊消息创建任务，允许并发处理
-            async def handle_group():
-                try:
-                    await ws_api_instance.handle_group_message(data)
-                except Exception as e:
-                    logger.error(f"处理群聊消息时出错: {e}", exc_info=True)
-            asyncio.create_task(handle_group())
-        #print("收到消息：", data)
-    
+        if data.get('post_type') == 'notice':
+            _spawn_ws_task("通知消息", ws_api_instance.handle_notice_message(data))
+            return
+        if data.get('post_type') == 'request':
+            _spawn_ws_task("请求消息", ws_api_instance.handle_request_message(data))
+            return
+        if data.get('message_type') == 'private':
+            _spawn_ws_task("私聊消息", ws_api_instance.handle_private_message(data))
+            return
+        if data.get('message_type') == 'group':
+            _spawn_ws_task("群聊消息", ws_api_instance.handle_group_message(data))
+            return
+
     return handle_web_message
 
 if __name__ == "__main__":

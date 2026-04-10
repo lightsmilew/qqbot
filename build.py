@@ -226,9 +226,19 @@ MASTER_USER_CARD = "浅笑"
 # 机器人配置
 ENABLE_GROUP_CONVERSATION = True        # 启用群聊统一会话
 
-# 人格配置
-AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]  # 可用人格列表
-DEFAULT_PERSONA = "猫娘"                # 默认人格
+# 主人被 @ 后若超时未在群内回复：由机器人代为接话并说明主人在忙（详见 docs）
+ENABLE_MASTER_BUSY_AUTO_REPLY = True
+MASTER_BUSY_REPLY_TIMEOUT_SECONDS = 60
+# 以下为大模型提示文案，可按需修改；完整语义说明见 docs/QQBot_完整使用指南.md
+MASTER_BUSY_REPLY_HINT = (
+    '\n\n【代为回复】对方 @ 的是主人，主人尚未在群里回复。'
+    '请先针对对方消息做完整、贴切的正常回复，再说明主人可能在忙、稍后才能看消息。'
+)
+MASTER_BUSY_REPLY_HINT_IN_CONTEXT = (
+    '\n\n【代为回复】对方 @ 的是主人；上文已有对方消息。'
+    '请先针对该条做完整回复，禁止只回一句「主人在忙」；再补充主人在忙说明。'
+)
+MASTER_BUSY_REPLY_TEXT = "主人现在可能正忙，暂时没看手机，有事可以先留言喵~"
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
@@ -240,7 +250,7 @@ MAX_CONTEXT_LENGTH = 50                 # 最大上下文消息数量
 SUMMARY_MAX_CONTEXT_LENGTH = 150        # 总结等功能使用的最大上下文长度
 
 # 触发词配置
-TRIGGER_WORDS = ["小喵", "小御"]        # 关键词触发词
+TRIGGER_WORDS = ["小喵"]                # 关键词触发词
 ENABLE_AT_TRIGGER = True
 ENABLE_KEYWORD_TRIGGER = True
 ENABLE_COMMAND_TRIGGER = True
@@ -338,12 +348,12 @@ python src/main.py
         print(f"Size: {zip_path.stat().st_size / 1024 / 1024:.2f} MB")
         
         print("\nPackage contents:")
-        print("- src/ - Source code directory")
-        print("- docs/ - Documentation")
+        print("- src/ - Source code directory (config.py excluded; use config.example.py)")
+        print("- docs/ - Documentation (e.g. QQBot_完整使用指南.md)")
         print("- requirements.txt - Python dependencies")
-        print("- config.example.py - Configuration template example")
-        print("- start.bat / start.sh - Startup scripts")
-        print("- README.md - Usage instructions")
+        print("- config.example.py - Configuration template (copy to src/config.py)")
+        print("- start.bat / start.sh - Startup scripts (venv + pip + main)")
+        print("- README.md - Quick start and deployment script notes")
         
         print("\nUsage steps:")
         print("1. Extract package to target directory")

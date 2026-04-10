@@ -2,7 +2,7 @@
 
 ## 🎯 系统概述
 
-这是一个功能完整的QQ机器人系统，集成了会话管理、内容过滤、黑名单管理、违禁词检测、撤回消息处理、AI人格切换、触发词配置等功能。
+这是一个功能完整的QQ机器人系统，集成了会话管理、内容过滤、黑名单管理、违禁词检测、撤回消息处理、固定小喵（猫娘）AI 人设、触发词配置等功能。
 
 ## 📁 项目结构
 
@@ -34,6 +34,10 @@ QQBot/
 python src/main.py
 ```
 
+### 打包分发（可选）
+
+在项目根目录执行 `python build.py`，在 `dist/` 下生成带时间戳的 zip：内含 `src/`（**不包含**真实 `config.py`）、`docs/`、`config.example.py`、`requirements.txt`、`start.bat` / `start.sh` 等。部署时将 `config.example.py` 复制为 `src/config.py` 并填写密钥与账号。
+
 ### 2. 数据库维护
 ```bash
 python src/data/db_maintenance.py          # 无参数：进入交互式菜单
@@ -55,6 +59,24 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 - **图片支持**：保存和传递图片URL
 - **群聊统一会话**：支持群聊中的多用户连续对话
 
+### 群聊 / 私聊回复形态（引用回复）
+
+- 处理每条入站消息时会结合其 **`message_id`**：在同一轮逻辑里调用的 **`send_reply`**，在能拿到锚点且协议支持时，优先以 **引用回复（reply 段）** 挂到用户那条消息上；**不再**由大模型在文末标注 `[REPLY_METHOD: at|reply]` 选择格式（该机制已移除）。  
+- **`/replymode text|voice`** 表示回复载体是 **文字消息** 还是 **AI 语音**，与是否使用「引用」无关。  
+- 无 `message_id` 或非由单条消息触发的场景，群聊可能回退为 **`@` + 文本**（例如部分系统通知类发送）。
+
+### 主人在忙代为回复（仅群聊）
+
+当消息 **@ 到主人**（`MASTER_USER_ID`）且主人在配置的时间内未在该群回复同一条触发消息时，机器人会代为 **先按平时逻辑接话**，再 **补充主人在忙** 的说明（由大模型在同一条回复内完成，提示词来自配置）。
+
+- **`ENABLE_MASTER_BUSY_AUTO_REPLY`**：总开关。  
+- **`MASTER_BUSY_REPLY_TIMEOUT_SECONDS`**：等待主人回复的秒数，超时后触发代为回复。  
+- **`MASTER_BUSY_REPLY_HINT`**：会话里**尚未**以相同正文写入上下文时，拼在用户话之后传给模型的说明。  
+- **`MASTER_BUSY_REPLY_HINT_IN_CONTEXT`**：会话里**已有**该条用户话时，仅追加本说明，避免重复贴全文导致模型只回「主人在忙」。  
+- **`MASTER_BUSY_REPLY_TEXT`**：模型调用失败等情况下的兜底一句。  
+
+主人若 **引用回复** 那条待处理消息，会取消本次定时代为回复（逻辑见 `web_socket_api.py`）。
+
 ### 会话管理命令
 
 #### 基础命令
@@ -75,45 +97,19 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 用户: /help
 机器人: 显示所有可用命令
 
-# 群聊使用（需要@机器人）
+# 群聊使用（需要@机器人或关键词等触发）
 用户@机器人: 你好
-机器人@用户: 你好喵~有什么可以帮助你的吗？
+机器人（引用回复用户该条消息）: 你好喵~有什么可以帮助你的吗？
 ```
 
-## 🤖 AI人格系统
+## 🤖 AI 人设（小喵）
 
-### 可用人格
+当前版本**仅保留小喵（猫娘）**人设，**不支持**切换多人格；已移除 `/persona` 命令。
 
-#### 1. 猫娘（默认）
-- **性格**：活泼可爱，有点调皮，聪明机智，温柔体贴
-- **说话风格**：经常使用"喵~"、"呐~"、"喵呜"等可爱的拟声词
-- **适用场景**：日常聊天，轻松话题
-- **主人身份**：如果有人问主人是谁，回答"浅笑"
-
-#### 2. 专业助手
-- **性格**：专业严谨，知识渊博，逻辑清晰
-- **说话风格**：语言专业准确，逻辑清晰有条理
-- **适用场景**：技术问题，需要专业解答
-
-#### 3. 御姐
-- **性格**：成熟优雅，温柔体贴，智慧过人
-- **说话风格**：语气温柔体贴，展现成熟女性的魅力
-- **适用场景**：需要成熟建议的场景
-- **主人身份**：如果有人问主人是谁，回答"浅笑"
-
-#### 4. 柯南
-- **性格**：聪明机智，善于逻辑推理和分析
-- **说话风格**：善于分析问题，逻辑清晰
-- **适用场景**：需要分析推理的场景
-
-### 人格管理命令
-```
-/persona list                    # 查看可用人格
-/persona switch <人格名>         # 切换AI人格
-/persona current                # 查看当前人格
-/persona character <音色名>      # 切换AI语音音色（仅主人）
-（无参数）/persona character     # 显示当前AI语音音色（仅主人）
-```
+- **人设定义**：源码中 `src/model_api.py` 的 `XIAOMIAO_SYSTEM_PROMPT`（猫娘小喵系统提示词）。
+- **主人称呼**：提示词中的「浅笑」会在运行时替换为 `config.py` 里的 `MASTER_USER_CARD`（与群名片等展示一致）。
+- **修改人设**：直接编辑 `XIAOMIAO_SYSTEM_PROMPT` 后重启机器人即可。
+- **情绪与表情包**：模型仍需在回复末尾输出 `[EMOTION: …]`、`[STICKER: yes|no]`；**不再**输出 `[REPLY_METHOD: …]`（群聊引用由程序决定）。
 
 ## 🎙️ AI 语音模式
 
@@ -122,11 +118,12 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 - 默认回复模式为文本，默认音色为“傲娇少女”。
 - 仅主人可以切换回复模式和音色。
 
-### 相关命令
+### 相关命令（仅主人）
 ```
-/replymode text|voice            # 切换回复模式（仅主人）
-/voices                         # 获取可用AI音色列表（仅主人，返回原始数据）
-/persona character <音色名>      # 切换AI语音音色（仅主人）
+/replymode text|voice            # 切换回复模式（文本 / 语音）
+/voices                          # 获取可用 AI 音色列表（返回接口原始数据）
+/voices current                  # 查看当前选用的 AI 语音音色
+/voices set <音色名>              # 切换 AI 语音音色（音色名可含空格，从 /voices 列表中选取）
 ```
 
 ### 使用示例
@@ -137,8 +134,11 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 # 查看可用音色
 /voices
 
+# 查看当前音色
+/voices current
+
 # 切换音色
-/persona character 傲娇少女
+/voices set 傲娇少女
 ```
 
 ## 🔇 禁言管理
@@ -189,8 +189,8 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 - 自动获取机器人在群聊中的实际群名片
 
 #### 2. **关键词触发** (默认启用)
-- 消息中包含机器人名称即可触发
-- 默认名称：`小喵`, `喵喵`, `机器人`, `bot`, `AI`, `助手`, `小雅`, `小乐`, `小暴`, `小专`, `小助手`
+- 消息中包含配置的触发词即可触发（默认在 `config.py` 的 `TRIGGER_WORDS`，如 `小喵`）
+- 主人可用 `/trigger add/remove/list` 增删关键词，无需改配置文件
 
 #### 3. **命令触发** (默认启用)
 - 以`/`开头的命令
@@ -534,8 +534,8 @@ python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
 ## 🎛️ 权限与触发
 
 ### 权限分级
-- **👑 主人 (master)**：拥有所有权限；可执行管理员/配置类命令（如 `/persona`、`/trigger`、`/group`、`/admin`、`/manager`、`/replymode`、`/voices` 等）。
-- **⚡ 管理员 (admin)**：内容管理权限；可执行 `/word`（违禁词）、`/blacklist`（黑名单）、`/mute`/`/unmute`（禁言）、`/banned`（违禁图片）、`/violations`、`/recalls`、`/filter stats` 等。
+- **👑 主人 (master)**：拥有所有权限；可执行管理员/配置类命令（如 `/trigger`、`/group`、`/admin`、`/manager`、`/replymode`、`/voices` 等）。
+- **⚡ 管理员 (admin)**：内容管理权限；可执行 `/word`（违禁词）、`/blacklist`（黑名单）、`/mute`/`/unmute`（禁言）、`/banned`（违禁图片）、`/violations`、`/recall`（`/recalls` 同义）、`/filter stats` 等。
 - **👤 普通用户**：可使用会话类与基础功能命令（如 `/clear`、`/sessions`、`/stats`、`/new`、`/draw`、`/donate`）。
 
 主人账号由 `config.py` 中的 `MASTER_USER_ID` 指定；管理员用户由主人通过 `/manager add` 添加。
@@ -566,8 +566,9 @@ python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
 
 ### 查询命令
 ```
-/recalls [用户ID] [群号]        # 查看撤回记录列表
-/recall <消息ID>               # 查看特定消息的撤回详情
+/recall                        # 查看撤回记录列表（/recalls 同义）
+/recall msg <消息ID>           # 查看特定消息的撤回详情
+/recall user <用户ID>         # 查看某用户在本群的撤回记录
 ```
 
 ## 📈 使用场景
@@ -611,16 +612,18 @@ python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
 /sessions
 ```
 
-### 场景4：AI人格管理
+### 场景4：AI 语音与回复模式（仅主人）
 ```
-# 查看可用人格
-/persona list
+# 文本 / 语音回复
+/replymode voice
+/replymode text
 
-# 切换人格
-/persona switch 专业助手
+# 查看可用音色与当前音色
+/voices
+/voices current
 
-# 查看当前人格
-/persona current
+# 设置音色
+/voices set <音色名>
 ```
 
 ## ⚙️ 配置说明
@@ -648,9 +651,12 @@ MASTER_USER_CARD = "浅笑"   # 主人账号群名片
 # 机器人配置
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
-# AI 人格配置
-AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]
-DEFAULT_PERSONA = "猫娘"
+# 主人被 @ 后超时未回复：代为接话并说明主人在忙（仅群聊；详见上文「主人在忙代为回复」）
+ENABLE_MASTER_BUSY_AUTO_REPLY = True
+MASTER_BUSY_REPLY_TIMEOUT_SECONDS = 60
+MASTER_BUSY_REPLY_HINT = ("...")                    # 会话中尚未写入该条用户话时使用
+MASTER_BUSY_REPLY_HINT_IN_CONTEXT = ("...")         # 会话中已有该条用户话时使用
+MASTER_BUSY_REPLY_TEXT = "主人现在可能正忙..."       # 兜底文案
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
@@ -660,7 +666,7 @@ MAX_CONTEXT_LENGTH = 50             # 上下文最大保存条目
 SUMMARY_MAX_CONTEXT_LENGTH = 150    # 总结时使用的最大上下文长度
 
 # 触发词与权限配置
-TRIGGER_WORDS = ["小喵", "小御"]
+TRIGGER_WORDS = ["小喵"]          # 关键词触发；可用 /trigger 动态调整
 ENABLE_AT_TRIGGER = True
 ENABLE_KEYWORD_TRIGGER = True
 ENABLE_COMMAND_TRIGGER = True
@@ -798,7 +804,7 @@ python src/data/db_maintenance.py
 - 添加机器学习进行异常检测
 - 支持撤回消息内容恢复
 - 集成更多AI模型
-- 支持更多AI人格
+- 可选：可配置的多人设（当前为固定小喵）
 - 增强图片识别能力
 
 ### 扩展建议
@@ -827,10 +833,13 @@ python src/data/db_maintenance.py
 - 性能提升
 - 文档整合
 
-### v1.3.0 - AI人格系统
-- 多个人格选择
-- 智能人格切换
-- 个性化回复
+### v1.3.0 - AI人格系统（历史）
+- 曾支持多个人格与 `/persona` 切换（后续版本已简化为固定小喵）
+
+### v1.7.0 - 人设与命令精简
+- 固定小喵（猫娘）单一人设，移除多人格与 `/persona`
+- 语音音色改为 `/voices set` / `/voices current`；配置删除 `AVAILABLE_PERSONAS`、`DEFAULT_PERSONA`
+- 默认关键词触发词精简为 `小喵`（仍可用 `/trigger` 管理）
 
 ### v1.4.0 - 触发词配置
 - 灵活的触发词配置

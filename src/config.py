@@ -24,9 +24,23 @@ MASTER_USER_CARD = "浅笑"  # 主人账号群名片
 # 机器人配置
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
-# 人格配置
-AVAILABLE_PERSONAS = ["猫娘", "御姐", "柯南", "贴吧嘴臭老哥", "女大"]  # 可用人格列表
-DEFAULT_PERSONA = "猫娘"  # 默认人格
+# 主人被 @ 后代为说明「主人在忙」（超时后引用原消息回复；主人引用回复该条消息则取消）
+ENABLE_MASTER_BUSY_AUTO_REPLY = True
+MASTER_BUSY_REPLY_TIMEOUT_SECONDS = 180  # 3 分钟
+# 附在「本条用户原文」后传给大模型（会话里尚未写入该条时使用）
+MASTER_BUSY_REPLY_HINT = (
+    "\n\n【代为回复】对方 @ 的是主人，主人尚未在群里回复。"
+    "你必须先用与平时相同的态度和篇幅，针对对方这句话里具体的问题、话题或情绪做完整回应，不要省略、不要只写套话；"
+    "在这部分正常回复之后，另起一两句话说明主人现在可能在忙、稍后才能看消息。"
+)
+# 会话里已经包含对方这条消息时，本轮只追加本说明（避免重复贴全文导致模型只回「主人在忙」）
+MASTER_BUSY_REPLY_HINT_IN_CONTEXT = (
+    "\n\n【代为回复】对方 @ 的是主人，主人尚未在群里回复；上文已有对方这条消息。"
+    "你必须先像平时一样，针对那条消息做完整、贴切的回复（回答问题、接话、安慰等），禁止只回复「主人在忙」类一句话；"
+    "在正常回复写完后，再用一两句话说明主人现在可能在忙、稍后才能看消息。"
+)
+# 大模型或发送失败时的备用一句
+MASTER_BUSY_REPLY_TEXT = "主人现在可能正忙，暂时没看手机，有事可以先留言喵~"
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
@@ -36,7 +50,7 @@ MAX_CONTEXT_LENGTH = 50  # 最大上下文消息数量
 # 总结配置
 SUMMARY_MAX_CONTEXT_LENGTH = 150 #大上下文消息数量
 # 触发词配置
-TRIGGER_WORDS = ["小喵", "小御"] # 关键词触发词
+TRIGGER_WORDS = ["小喵"]  # 关键词触发词
 ENABLE_AT_TRIGGER = True # 启用@触发
 ENABLE_KEYWORD_TRIGGER = True # 启用关键词触发
 ENABLE_COMMAND_TRIGGER = True # 启用命令触发

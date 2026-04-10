@@ -155,6 +155,18 @@ def extract_at_users_from_message(data: dict, self_id: str = None) -> List[str]:
     
     return at_users
 
+
+def text_from_segments(segments) -> str:
+    """从 OneBot 消息段列表中拼接纯文本（仅 text 段）。"""
+    if not segments:
+        return ''
+    return ''.join(
+        seg.get('data', {}).get('text', '')
+        for seg in segments
+        if seg.get('type') == 'text'
+    )
+
+
 def is_management_command(content: str) -> bool:
     """检查是否是管理命令
     
@@ -178,10 +190,28 @@ def is_management_command(content: str) -> bool:
     management_commands = [
         '/help',  '/sessions', '/stats',  '/voices', '/replymode',
         '/blacklist', '/word', '/violations', '/recall', '/filter', 
-        '/persona', '/trigger', '/group', '/banned', '/admin', '/mute', '/unmute', '/manager'
+        '/trigger', '/group', '/banned', '/admin', '/mute', '/unmute', '/manager'
     ]
     
     return command in management_commands
+
+
+def strip_plain_at_mentions_from_text(text: str) -> str:
+    """去掉正文里手打的 @ 称呼，只保留称呼本身，再送给大模型（避免与协议 at 段重复）。
+
+    仅处理行首或空白后的 @，避免误伤邮箱 a@b.com。
+    """
+    if not text:
+        return text
+    pat = re.compile(r'(^|[\s\u200b])@+([^\s@\n]+)')
+    out = text
+    for _ in range(64):
+        n = pat.sub(lambda m: m.group(1) + m.group(2), out)
+        if n == out:
+            return n
+        out = n
+    return out
+
 
 def extract_card_from_comment(comment: str) -> str:
     """从验证消息中提取群名片
