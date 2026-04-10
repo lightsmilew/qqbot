@@ -13,12 +13,14 @@
    - python src/data/db_maintenance.py cleanup-records --days 30
    - python src/data/db_maintenance.py export-user 123456
    - python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
+   - python src/data/db_maintenance.py clear-cache --db-path qqbot_sessions.db
 """
 
 import os
 import shutil
 import sys
 import argparse
+import sqlite3
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from datetime import datetime, timezone, timedelta
@@ -99,15 +101,36 @@ def show_database_stats():
         cursor.execute("SELECT COUNT(*) FROM violations WHERE violation_type = 'recall'")
         recalls_count = cursor.fetchone()[0]
 
-        # 数据库大小
-        db_size = os.path.getsize("qqbot_sessions.db") if os.path.exists("qqbot_sessions.db") else 0
+        cursor.execute("SELECT COUNT(*) FROM image_cache")
+        image_cache_count = cursor.fetchone()[0]
+
+        cursor.execute("SELECT COUNT(*) FROM gift_bindings WHERE is_active = 1")
+        gift_bindings_count = cursor.fetchone()[0]
+
+        # 数据库文件大小（与 DatabaseManager 使用的路径一致）
+        db_path = getattr(db, "db_path", None) or "qqbot_sessions.db"
+        db_size = os.path.getsize(db_path) if db_path and os.path.exists(db_path) else 0
         db_size_mb = db_size / (1024 * 1024)
+
+        # 各表占用（页大小之和，反映真实数据体积；无 dbstat 时跳过）
+        table_usage_mb = []
+        try:
+            cursor.execute(
+                "SELECT name, SUM(pgsize) AS b FROM dbstat GROUP BY name ORDER BY b DESC LIMIT 15"
+            )
+            for name, b in cursor.fetchall():
+                if b:
+                    table_usage_mb.append((name, b / (1024 * 1024)))
+        except sqlite3.OperationalError:
+            pass
         
         print("📊 数据库统计信息：")
         print(f"用户数量: {user_count}")
         print(f"总会话数: {session_count}")
         print(f"活跃会话: {active_session_count}")
         print(f"总消息数: {message_count}")
+        print(f"图片缓存表 image_cache 条数: {image_cache_count}（每条可含整图 base64，易占 GB 级）")
+        print(f"礼包绑定 gift_bindings(有效): {gift_bindings_count}")
         print(f"黑名单(有效): {blacklist_count}")
         print(f"违禁词(有效): {banned_words_count}")
         print(f"违禁图片(有效): {banned_images_count}")
@@ -115,6 +138,12 @@ def show_database_stats():
         print(f"管理员用户: {admin_users_count}")
         print(f"违规记录: {violations_count} (撤回: {recalls_count})")
         print(f"数据库大小: {db_size_mb:.2f} MB")
+        if table_usage_mb:
+            print("各表占用（SQLite dbstat，约等于库内数据体积，不含未用碎片页）：")
+            for name, mb in table_usage_mb:
+                print(f"  - {name}: {mb:.2f} MB")
+        else:
+            print("（当前 SQLite 未提供 dbstat，无法列出各表占用；大体积多在 image_cache 或 violations.content）")
 
 def export_user_data(user_id: str):
     """导出用户数据"""
@@ -146,20 +175,59 @@ def export_user_data(user_id: str):
     
     print(f"用户数据已导出到: {filename}")
 
+def _human_size(num: int) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024 or unit == "TB":
+            return f"{num:.1f} {unit}" if unit != "B" else f"{num} {unit}"
+        num /= 1024.0
+    return f"{num:.1f} TB"
+
+
 def vacuum_database(db_path: str = "qqbot_sessions.db"):
     """压缩数据库（VACUUM），回收碎片空间。"""
     try:
         if not os.path.exists(db_path):
             print("数据库文件不存在")
             return False
+        size = os.path.getsize(db_path)
+        print(
+            f"开始 VACUUM：{db_path}（约 {_human_size(size)}）\n"
+            "SQLite 会整库重写，期间几乎无进度输出；大库可能需数十分钟甚至更久，请耐心等待。\n"
+            "请确保同目录磁盘剩余空间至少约等于当前库大小（临时文件）。",
+            flush=True,
+        )
         db = DatabaseManager(db_path)
         with db.get_connection() as conn:
             conn.execute("VACUUM")
-        print("已完成数据库VACUUM压缩")
+        print("已完成数据库 VACUUM 压缩", flush=True)
         return True
     except Exception as e:
         print(f"VACUUM失败: {e}")
         return False
+
+
+def clear_image_cache(db_path: str = "qqbot_sessions.db", *, interactive_confirm: bool = False) -> bool:
+    """清空图片缓存表 image_cache（与机器人 /push delete cache 相同逻辑：DROP 后重建，便于释放大体积）。"""
+    if not os.path.exists(db_path):
+        print("数据库文件不存在")
+        return False
+    if interactive_confirm:
+        ans = input("将清空图片缓存表 image_cache（无法恢复），确认？(y/N): ").strip().lower()
+        if ans not in ("y", "yes"):
+            print("已取消")
+            return False
+    try:
+        db = DatabaseManager(db_path)
+        n = db.clear_cache_tables()
+        if isinstance(n, tuple):
+            print("清空图片缓存失败，请查看日志")
+            return False
+        print(f"已清空图片缓存：共 {n} 条。若要明显缩小 .db 文件，请停机器人后执行 VACUUM（菜单 7）。")
+        return True
+    except Exception as e:
+        print(f"清空图片缓存失败: {e}")
+        return False
+
 
 def cleanup_old_records(days: int = 30):
     """清理旧记录（违规记录），按创建时间阈值。
@@ -330,6 +398,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="数据库路径（默认：qqbot_sessions.db）",
     )
 
+    clear_cache_parser = subparsers.add_parser(
+        "clear-cache", help="清空图片缓存表 image_cache（拉图还原缓存）"
+    )
+    clear_cache_parser.add_argument(
+        "--db-path",
+        default="qqbot_sessions.db",
+        help="数据库路径（默认：qqbot_sessions.db）",
+    )
+
     return parser
 
 
@@ -357,6 +434,8 @@ def run_cli_mode():
         export_user_data(args.user_id)
     elif args.command == "vacuum":
         vacuum_database(db_path=args.db_path)
+    elif args.command == "clear-cache":
+        clear_image_cache(db_path=args.db_path, interactive_confirm=False)
     else:
         parser.print_help()
 
@@ -371,11 +450,12 @@ def run_interactive_mode():
     print("5. 清理旧日志文件（all.log/error.log）")
     print("6. 导出用户数据")
     print("7. 数据库压缩（VACUUM）")
-    print("8. 退出")
+    print("8. 清空图片缓存（image_cache）")
+    print("9. 退出")
     
     while True:
         try:
-            choice = input("\n请选择操作 (1-8): ").strip()
+            choice = input("\n请选择操作 (1-9): ").strip()
             
             if choice == "1":
                 show_database_stats()
@@ -400,6 +480,8 @@ def run_interactive_mode():
             elif choice == "7":
                 vacuum_database()
             elif choice == "8":
+                clear_image_cache(interactive_confirm=True)
+            elif choice == "9":
                 print("再见喵~")
                 break
             else:
