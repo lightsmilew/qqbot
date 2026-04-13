@@ -226,22 +226,25 @@ MASTER_USER_CARD = "浅笑"
 # 机器人配置
 ENABLE_GROUP_CONVERSATION = True        # 启用群聊统一会话
 
-# 主人被 @ 后若超时未在群内回复：由机器人代为接话并说明主人在忙（详见 docs）
+# 主人被 @ 后若超时未在该群发言：由机器人代为接话并说明主人在忙（详见 docs）
 ENABLE_MASTER_BUSY_AUTO_REPLY = True
 MASTER_BUSY_REPLY_TIMEOUT_SECONDS = 60
 # 以下为大模型提示文案，可按需修改；完整语义说明见 docs/QQBot_完整使用指南.md
 MASTER_BUSY_REPLY_HINT = (
-    '\n\n【代为回复】对方 @ 的是主人，主人尚未在群里回复。'
+    '\n\n【代为回复】对方 @ 的是主人，主人在该群尚未发言。'
     '请先针对对方消息做完整、贴切的正常回复，再说明主人可能在忙、稍后才能看消息。'
 )
 MASTER_BUSY_REPLY_HINT_IN_CONTEXT = (
-    '\n\n【代为回复】对方 @ 的是主人；上文已有对方消息。'
+    '\n\n【代为回复】对方 @ 的是主人，主人在该群尚未发言；上文已有对方消息。'
     '请先针对该条做完整回复，禁止只回一句「主人在忙」；再补充主人在忙说明。'
 )
 MASTER_BUSY_REPLY_TEXT = "主人现在可能正忙，暂时没看手机，有事可以先留言喵~"
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
+# 拉图还原：图片缓存在磁盘目录（相对项目根），定期与 cleanup-logs 一并按天数清理
+IMAGE_CACHE_DIR = "cache/images"
+IMAGE_CACHE_RETENTION_DAYS = 14
 
 # 会话配置
 MAX_CONTEXT_LENGTH = 50                 # 最大上下文消息数量

@@ -53,8 +53,11 @@ def cleanup_old_data(days: int = 30):
 
 def show_database_stats():
     """显示数据库统计信息"""
+    from data.image_file_cache import count_cached_image_files
+
     db = DatabaseManager()
-    
+    image_cache_count = count_cached_image_files()
+
     with db.get_connection() as conn:
         cursor = conn.cursor()
         
@@ -101,9 +104,6 @@ def show_database_stats():
         cursor.execute("SELECT COUNT(*) FROM violations WHERE violation_type = 'recall'")
         recalls_count = cursor.fetchone()[0]
 
-        cursor.execute("SELECT COUNT(*) FROM image_cache")
-        image_cache_count = cursor.fetchone()[0]
-
         cursor.execute("SELECT COUNT(*) FROM gift_bindings WHERE is_active = 1")
         gift_bindings_count = cursor.fetchone()[0]
 
@@ -129,7 +129,7 @@ def show_database_stats():
         print(f"总会话数: {session_count}")
         print(f"活跃会话: {active_session_count}")
         print(f"总消息数: {message_count}")
-        print(f"图片缓存表 image_cache 条数: {image_cache_count}（每条可含整图 base64，易占 GB 级）")
+        print(f"拉图图片文件缓存数量: {image_cache_count}（目录由 config.IMAGE_CACHE_DIR 指定）")
         print(f"礼包绑定 gift_bindings(有效): {gift_bindings_count}")
         print(f"黑名单(有效): {blacklist_count}")
         print(f"违禁词(有效): {banned_words_count}")
@@ -143,7 +143,7 @@ def show_database_stats():
             for name, mb in table_usage_mb:
                 print(f"  - {name}: {mb:.2f} MB")
         else:
-            print("（当前 SQLite 未提供 dbstat，无法列出各表占用；大体积多在 image_cache 或 violations.content）")
+            print("（当前 SQLite 未提供 dbstat，无法列出各表占用；大体积多在 violations.content 等）")
 
 def export_user_data(user_id: str):
     """导出用户数据"""
@@ -207,22 +207,22 @@ def vacuum_database(db_path: str = "qqbot_sessions.db"):
 
 
 def clear_image_cache(db_path: str = "qqbot_sessions.db", *, interactive_confirm: bool = False) -> bool:
-    """清空图片缓存表 image_cache（与机器人 /push delete cache 相同逻辑：DROP 后重建，便于释放大体积）。"""
+    """清空磁盘拉图图片缓存，并删除遗留的 image_cache 表（与 /push delete cache 一致）。"""
     if not os.path.exists(db_path):
         print("数据库文件不存在")
         return False
     if interactive_confirm:
-        ans = input("将清空图片缓存表 image_cache（无法恢复），确认？(y/N): ").strip().lower()
+        ans = input("将清空图片文件缓存目录并删除库表 image_cache（若存在），确认？(y/N): ").strip().lower()
         if ans not in ("y", "yes"):
             print("已取消")
             return False
     try:
         db = DatabaseManager(db_path)
         n = db.clear_cache_tables()
-        if isinstance(n, tuple):
+        if n < 0:
             print("清空图片缓存失败，请查看日志")
             return False
-        print(f"已清空图片缓存：共 {n} 条。若要明显缩小 .db 文件，请停机器人后执行 VACUUM（菜单 7）。")
+        print(f"已清空图片文件缓存：删除 {n} 个文件；遗留 image_cache 表已 DROP（若曾存在）。")
         return True
     except Exception as e:
         print(f"清空图片缓存失败: {e}")
@@ -250,13 +250,14 @@ def cleanup_old_logs(days: int = 14, logs_dir: str = "logs"):
     
     对于按日期轮转的日志文件（如 all-2025-01-21.log），直接删除整个文件。
     对于按大小轮转的日志文件（如 error-1.log），不删除（error级别保持不变）。
+    另：按相同 days 清理拉图图片文件缓存目录中早于阈值的文件（mtime）。
     
     Args:
         days: 清理多少天之前的日志文件（默认：14天，即2周）
         logs_dir: 日志目录路径（默认：logs）
     
     Returns:
-        删除的文件列表统计
+        删除的日志文件名字典（不含图片缓存统计；图片清理情况见标准输出）
     """
     import re
     
@@ -323,7 +324,15 @@ def cleanup_old_logs(days: int = 14, logs_dir: str = "logs"):
         print(f"\n✅ 清理完成：共删除 {len(deleted_files)} 个日志文件")
     else:
         print(f"\n📋 没有需要清理的日志文件（{days}天之前）")
-    
+
+    from data.image_file_cache import cleanup_old_cached_images
+
+    img_n = cleanup_old_cached_images(days=days)
+    if img_n:
+        print(f"🖼️ 图片文件缓存：已删除 {img_n} 个早于 {days} 天的文件")
+    else:
+        print(f"🖼️ 图片文件缓存：无早于 {days} 天的文件需删除")
+
     return deleted_files
 
 
@@ -369,13 +378,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # 5. 清理旧日志文件
     cleanup_logs_parser = subparsers.add_parser(
-        "cleanup-logs", help="清理旧日志文件（all.log 和 error.log 及其轮转文件）"
+        "cleanup-logs",
+        help="清理旧日志文件（all-*.log）；并按相同天数清理拉图图片文件缓存",
     )
     cleanup_logs_parser.add_argument(
         "--days",
         type=int,
         default=30,
-        help="清理多少天之前的日志文件（默认：30）",
+        help="清理多少天之前的日志与图片缓存文件（默认：30）",
     )
     cleanup_logs_parser.add_argument(
         "--logs-dir",
@@ -399,7 +409,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
 
     clear_cache_parser = subparsers.add_parser(
-        "clear-cache", help="清空图片缓存表 image_cache（拉图还原缓存）"
+        "clear-cache", help="清空拉图图片文件缓存（并删除遗留 image_cache 表）"
     )
     clear_cache_parser.add_argument(
         "--db-path",
@@ -450,7 +460,7 @@ def run_interactive_mode():
     print("5. 清理旧日志文件（all.log/error.log）")
     print("6. 导出用户数据")
     print("7. 数据库压缩（VACUUM）")
-    print("8. 清空图片缓存（image_cache）")
+    print("8. 清空拉图图片文件缓存")
     print("9. 退出")
     
     while True:

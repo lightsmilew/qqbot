@@ -67,15 +67,15 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 
 ### 主人在忙代为回复（仅群聊）
 
-当消息 **@ 到主人**（`MASTER_USER_ID`）且主人在配置的时间内未在该群回复同一条触发消息时，机器人会代为 **先按平时逻辑接话**，再 **补充主人在忙** 的说明（由大模型在同一条回复内完成，提示词来自配置）。
+当消息 **@ 到主人**（`MASTER_USER_ID`）且主人在配置的时间内 **未在该群发过任何消息**（不要求引用那条触发消息）时，机器人会代为 **先按平时逻辑接话**，再 **补充主人在忙** 的说明（由大模型在同一条回复内完成，提示词来自配置）。
 
 - **`ENABLE_MASTER_BUSY_AUTO_REPLY`**：总开关。  
-- **`MASTER_BUSY_REPLY_TIMEOUT_SECONDS`**：等待主人回复的秒数，超时后触发代为回复。  
+- **`MASTER_BUSY_REPLY_TIMEOUT_SECONDS`**：等待主人在该群发言的秒数，超时后触发代为回复。  
 - **`MASTER_BUSY_REPLY_HINT`**：会话里**尚未**以相同正文写入上下文时，拼在用户话之后传给模型的说明。  
 - **`MASTER_BUSY_REPLY_HINT_IN_CONTEXT`**：会话里**已有**该条用户话时，仅追加本说明，避免重复贴全文导致模型只回「主人在忙」。  
 - **`MASTER_BUSY_REPLY_TEXT`**：模型调用失败等情况下的兜底一句。  
 
-主人若 **引用回复** 那条待处理消息，会取消本次定时代为回复（逻辑见 `web_socket_api.py`）。
+主人若在该群 **发出任意消息**（含普通发言、引用回复、图片等），会取消该群所有待触发的定时代为回复（逻辑见 `web_socket_api.py`）。
 
 ### 会话管理命令
 
@@ -292,7 +292,7 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 ```
 /pull logs [YYYY-MM-DD]     # 拉取指定日期日志，不填日期拉取全部（仅主人）
 /pull message <消息ID>       # 拉取消息详情（仅主人）
-/pull image <文件名>         # 从缓存按文件名还原图片（仅主人）
+/pull image <文件名>         # 从磁盘文件缓存按 QQ 图片文件名还原（仅主人）
 /cleanup logs [天数]         # 清理旧日志内容/文件（仅主人）
 /violations [用户ID]         # 违规记录查询
 /recall msg <消息ID>         # 查看特定消息的撤回详情
@@ -484,15 +484,9 @@ CREATE TABLE message_cache (
 );
 ```
 
-#### 图片缓存表 (image_cache)
-```sql
-CREATE TABLE image_cache (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    file_name TEXT UNIQUE,          -- 图片文件名
-    image_base64 TEXT,              -- 图片 base64 内容
-    created_at TIMESTAMP            -- 创建时间
-);
-```
+#### 拉图图片文件缓存（非数据库表）
+
+为便于 `/pull image` 还原，图片以**原始 QQ 图片 file 名**为文件名保存在项目根下 **`IMAGE_CACHE_DIR`**（默认 `cache/images`）。不入库、不占 `qqbot_sessions.db` 体积。执行 **`/push delete logs [天数]`** 或 `db_maintenance.py cleanup-logs` 时，会按**相同天数**删除该目录内**修改时间**早于阈值的缓存文件；**`/push delete cache`** 会清空该目录并 `DROP` 遗留的 `image_cache` 表（若从旧版本升级仍存在）。
 
 ### 数据库维护
 
@@ -526,6 +520,12 @@ python src/data/db_maintenance.py cleanup-sessions --days 30
 
 # 清理旧记录（违规/消息缓存）
 python src/data/db_maintenance.py cleanup-records --days 30
+
+# 清理旧日志（all-*.log）；同时按相同天数清理拉图图片文件缓存目录
+python src/data/db_maintenance.py cleanup-logs --days 14
+
+# 清空拉图图片文件缓存（并删除遗留 image_cache 表）
+python src/data/db_maintenance.py clear-cache --db-path qqbot_sessions.db
 
 # 数据库 VACUUM 压缩
 python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
@@ -651,7 +651,7 @@ MASTER_USER_CARD = "浅笑"   # 主人账号群名片
 # 机器人配置
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
-# 主人被 @ 后超时未回复：代为接话并说明主人在忙（仅群聊；详见上文「主人在忙代为回复」）
+# 主人被 @ 后超时未在该群发言：代为接话并说明主人在忙（仅群聊；详见上文「主人在忙代为回复」）
 ENABLE_MASTER_BUSY_AUTO_REPLY = True
 MASTER_BUSY_REPLY_TIMEOUT_SECONDS = 60
 MASTER_BUSY_REPLY_HINT = ("...")                    # 会话中尚未写入该条用户话时使用

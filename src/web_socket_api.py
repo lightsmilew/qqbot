@@ -21,6 +21,7 @@ from session_manager import SessionManager
 from content_filter import ContentFilter
 from trigger_config import TriggerConfig
 from data.database import DatabaseManager
+from data.image_file_cache import cache_image_file, get_cached_image_base64
 from typing import Any, Dict, List, Optional
 from logger_config import get_logger
 from config import MASTER_USER_ID
@@ -77,7 +78,8 @@ class WebSocketAPI:
         # 待审批的好友请求 {flag: {'user_id': str, 'comment': str, 'time': str}}
         self.pending_friend_requests = {}
         self._scheduled_task = None  # 定时任务
-        # 群聊中 @ 主人后的「主人在忙」延时回复：key = f"{group_id}:{message_id}" -> Task
+        # 群聊中 @ 主人后的「主人在忙」延时回复：key = f"{group_id}:{trigger_message_id}" -> Task
+        # 主人在该群任意发言会取消该群全部待触发任务（不要求引用触发消息）
         self._master_busy_tasks = {}
         logger.info("✅ WebSocketAPI 初始化完成")
     
@@ -443,7 +445,7 @@ class WebSocketAPI:
             for img_src, img_name in zip(image_urls, image_names):
                 img_b64 = tl.fetch_image_base64(img_src)
                 if img_b64:
-                    self.db.cache_image(img_name or '', img_b64)
+                    cache_image_file(img_name or '', img_b64)
         
         # 处理会话管理命令（使用当前消息内容，不包含被回复的消息内容）
         if current_content.startswith('/'):
@@ -485,15 +487,6 @@ class WebSocketAPI:
             # 发送错误回复
             await self.send_reply(user_id, "抱歉，我现在有点忙，请稍后再试喵~", None)
 
-    @staticmethod
-    def _reply_target_id_from_segments(message_segments) -> str:
-        for seg in message_segments or []:
-            if seg.get('type') == 'reply':
-                rid = seg.get('data', {}).get('id')
-                if rid is not None and str(rid).strip():
-                    return str(rid)
-        return ''
-
     def _segments_contain_at_qq(self, message_segments, target_qq: str, self_id) -> bool:
         for seg in message_segments or []:
             if seg.get('type') != 'at':
@@ -507,16 +500,17 @@ class WebSocketAPI:
                 return True
         return False
 
-    def _cancel_master_busy_on_master_reply(self, group_id, message_segments):
+    def _cancel_master_busy_on_master_group_speech(self, group_id):
+        """主人在该群任意发言时，取消本群所有待触发的「主人在忙」定时回复。"""
         if not group_id:
             return
-        rid = self._reply_target_id_from_segments(message_segments)
-        if not rid:
-            return
-        key = f"{group_id}:{rid}"
-        task = self._master_busy_tasks.pop(key, None)
-        if task and not task.done():
-            task.cancel()
+        prefix = f"{group_id}:"
+        for key in list(self._master_busy_tasks.keys()):
+            if not key.startswith(prefix):
+                continue
+            task = self._master_busy_tasks.pop(key, None)
+            if task and not task.done():
+                task.cancel()
 
     @staticmethod
     def _segments_with_reply_anchor(segments: list, anchor: Optional[str]) -> list:
@@ -842,7 +836,7 @@ class WebSocketAPI:
         image_names = []
         message_segments = data.get('message', [])
         if ENABLE_MASTER_BUSY_AUTO_REPLY and str(user_id) == str(self.master_user_id):
-            self._cancel_master_busy_on_master_reply(group_id, message_segments)
+            self._cancel_master_busy_on_master_group_speech(group_id)
         replied_message_id = None
         replied_message_content = None
         
@@ -995,7 +989,7 @@ class WebSocketAPI:
             for img_src, img_name in zip(image_urls, image_names):
                 img_b64 = tl.fetch_image_base64(img_src)
                 if img_b64:
-                    self.db.cache_image(img_name or '', img_b64)
+                    cache_image_file(img_name or '', img_b64)
 
         trigger_results = self.trigger_config.should_trigger(message_segments, content, self_id, sender.get('user_id'))
         text_cmd = (current_content or '').strip()
@@ -2526,7 +2520,7 @@ class WebSocketAPI:
 /pull logs [日期] - 拉取日志文件（日期格式：YYYY-MM-DD，不指定则拉取所有）
 /pull message [消息ID] - 拉取指定消息ID的详细信息（仅主人）
 /pull image [文件名] - 根据文件名获取并还原图片（仅主人）
-/push delete cache - 清空缓存消息表和图片表（仅主人）
+/push delete cache - 清空拉图图片文件缓存目录（仅主人）
 /push delete logs [天数] - 清理旧日志内容（默认14天，即2周，error级别保持不变）（仅主人）
 /push cookie <cookie值> - 更新ACCOUNT_COOKIE配置（仅主人）
 /sessions clear all - 清除所有会话"""
@@ -4371,9 +4365,8 @@ class WebSocketAPI:
             group_id: 群组ID（可选）
         """
         try:
-            # 从数据库获取图片的 base64
             await self.send_reply(user_id, f"📤 正在获取图片: {file_name}...", group_id)
-            image_base64 = self.db.get_cached_image_by_name(file_name)
+            image_base64 = get_cached_image_base64(file_name)
             
             if not image_base64:
                 await self.send_reply(user_id, f"❌ 未找到文件名为 {file_name} 的图片缓存", group_id)
@@ -4404,15 +4397,16 @@ class WebSocketAPI:
             group_id: 群组ID（可选）
         """
         try:
-            # 清空图片缓存表
             image_count = self.db.clear_cache_tables()
-            
+            if image_count < 0:
+                await self.send_reply(user_id, "❌ 清空图片缓存失败，请查看日志", group_id)
+                return
             await self.send_reply(
                 user_id,
-                f"✅ 已清空缓存表\n📊 删除了 {image_count} 条图片缓存",
-                group_id
+                f"✅ 已清空图片文件缓存\n📊 删除了 {image_count} 个文件（含遗留库表 image_cache 已删除）",
+                group_id,
             )
-            logger.info(f"用户 {user_id} 清空了缓存表：图片缓存 {image_count} 条")
+            logger.info(f"用户 {user_id} 清空图片缓存：{image_count} 个文件")
             
         except Exception as e:
             logger.error(f"清空缓存命令处理失败: {e}", exc_info=True)
@@ -4852,7 +4846,10 @@ class WebSocketAPI:
             
             # 执行清理
             deleted_files = cleanup_old_logs(days=days)
-            
+            from data.image_file_cache import cleanup_old_cached_images
+
+            img_removed = cleanup_old_cached_images(days=days)
+
             # 构建回复消息
             if deleted_files:
                 result_text = f"✅ 日志清理完成\n\n"
@@ -4865,6 +4862,7 @@ class WebSocketAPI:
                         result_text += f"  (日期: {info['date']})\n"
             else:
                 result_text = f"📋 没有需要清理的日志文件（所有日志都在 {days} 天内）"
+            result_text += f"\n\n🖼️ 图片文件缓存：已删除 {img_removed} 个早于 {days} 天的缓存文件"
             
             await self.send_reply(user_id, result_text, group_id)
             logger.info(f"主人 {user_id} 清理了日志（{days}天之前）")

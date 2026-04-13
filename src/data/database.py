@@ -158,17 +158,6 @@ class DatabaseManager:
             )
         ''')
         
-        # 创建图片缓存表：存储图片的base64，用于还原（按文件名唯一）
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS image_cache (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                file_name TEXT,
-                image_base64 TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(file_name)
-            )
-        ''')
-        
         # 创建权限管理表
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS admin_users (
@@ -1078,19 +1067,6 @@ class DatabaseManager:
                 })
             return results
     
-    def cache_image(self, file_name: str, image_base64: str):
-        """缓存图片的base64内容，用于还原（按文件名唯一）"""
-        if not file_name or not image_base64:
-            return
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
-                INSERT OR REPLACE INTO image_cache
-                (file_name, image_base64, created_at)
-                VALUES (?, ?, ?)
-            ''', (file_name or '', image_base64, get_current_timestamp()))
-            conn.commit()
-    
     # 权限管理方法
     def get_user_level(self, user_id: str) -> Optional[str]:
         """获取用户权限级别，返回 'master', 'admin', 或 None（普通用户）"""
@@ -1169,60 +1145,24 @@ class DatabaseManager:
                 })
             return results
     
-    def get_cached_image_by_name(self, file_name: str) -> Optional[str]:
-        """根据文件名获取图片base64"""
-        try:
-            with self.get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute('''
-                    SELECT image_base64
-                    FROM image_cache
-                    WHERE file_name = ?
-                    ORDER BY created_at DESC
-                    LIMIT 1
-                ''', (file_name,))
-                row = cursor.fetchone()
-                if row:
-                    return row[0]
-                return None
-        except Exception as e:
-            logger.error(f"获取图片缓存失败: {e}", exc_info=True)
-            return None
-    
     def clear_cache_tables(self) -> int:
-        """清空图片缓存表
-        
-        使用DROP TABLE + CREATE TABLE方式，避免DELETE操作占用大量空间
+        """清空磁盘图片缓存，并删除遗留的 image_cache 表（若存在）。
         
         Returns:
-            int: 图片缓存删除数量
+            int: 删除的缓存文件数量
         """
         try:
+            from data.image_file_cache import clear_all_cached_images
+
+            n = clear_all_cached_images()
             with self.get_connection() as conn:
                 cursor = conn.cursor()
-                # 获取删除前的数量
-                cursor.execute('SELECT COUNT(*) FROM image_cache')
-                image_count = cursor.fetchone()[0]
-                
-                # 使用DROP TABLE + CREATE TABLE方式，避免DELETE操作占用大量空间
-                # 删除并重建图片缓存表
-                cursor.execute('DROP TABLE IF EXISTS image_cache')
-                cursor.execute('''
-                    CREATE TABLE image_cache (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        file_name TEXT,
-                        image_base64 TEXT,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        UNIQUE(file_name)
-                    )
-                ''')
-                
+                cursor.execute("DROP TABLE IF EXISTS image_cache")
                 conn.commit()
-                
-                return image_count
+            return n
         except Exception as e:
-            logger.error(f"清空缓存表失败: {e}", exc_info=True)
-            return (0, 0)
+            logger.error(f"清空图片缓存失败: {e}", exc_info=True)
+            return -1
 
     def clear_group_conversation_history(self, group_id: str) -> bool:
         """清除指定群聊的统一会话历史（删除 messages 表中对应记录）。"""

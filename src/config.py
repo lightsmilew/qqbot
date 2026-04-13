@@ -24,18 +24,18 @@ MASTER_USER_CARD = "浅笑"  # 主人账号群名片
 # 机器人配置
 ENABLE_GROUP_CONVERSATION = True  # 启用群聊统一会话
 
-# 主人被 @ 后代为说明「主人在忙」（超时后引用原消息回复；主人引用回复该条消息则取消）
+# 主人被 @ 后代为说明「主人在忙」（超时后引用原消息回复；主人在该群任意发言则取消定时）
 ENABLE_MASTER_BUSY_AUTO_REPLY = True
 MASTER_BUSY_REPLY_TIMEOUT_SECONDS = 180  # 3 分钟
 # 附在「本条用户原文」后传给大模型（会话里尚未写入该条时使用）
 MASTER_BUSY_REPLY_HINT = (
-    "\n\n【代为回复】对方 @ 的是主人，主人尚未在群里回复。"
+    "\n\n【代为回复】对方 @ 的是主人，主人在该群尚未发言。"
     "你必须先用与平时相同的态度和篇幅，针对对方这句话里具体的问题、话题或情绪做完整回应，不要省略、不要只写套话；"
     "在这部分正常回复之后，另起一两句话说明主人现在可能在忙、稍后才能看消息。"
 )
 # 会话里已经包含对方这条消息时，本轮只追加本说明（避免重复贴全文导致模型只回「主人在忙」）
 MASTER_BUSY_REPLY_HINT_IN_CONTEXT = (
-    "\n\n【代为回复】对方 @ 的是主人，主人尚未在群里回复；上文已有对方这条消息。"
+    "\n\n【代为回复】对方 @ 的是主人，主人在该群尚未发言；上文已有对方这条消息。"
     "你必须先像平时一样，针对那条消息做完整、贴切的回复（回答问题、接话、安慰等），禁止只回复「主人在忙」类一句话；"
     "在正常回复写完后，再用一两句话说明主人现在可能在忙、稍后才能看消息。"
 )
@@ -44,6 +44,11 @@ MASTER_BUSY_REPLY_TEXT = "主人现在可能正忙，暂时没看手机，有事
 
 # 数据库配置
 DATABASE_PATH = "qqbot_sessions.db"
+
+# 拉图还原：图片缓存在磁盘目录（相对项目根），不按文件名写入 SQLite
+IMAGE_CACHE_DIR = "cache/images"
+# 与 /push delete logs [天数]、db_maintenance cleanup-logs 联动清理的默认天数一致时可配
+IMAGE_CACHE_RETENTION_DAYS = 14
 
 # 会话配置
 MAX_CONTEXT_LENGTH = 50  # 最大上下文消息数量
