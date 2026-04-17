@@ -1,9 +1,16 @@
 import requests
 import json
 from logger_config import get_logger
-from config import MAX_CONTEXT_LENGTH, HTTP_URL
+from config import MAX_CONTEXT_LENGTH, HTTP_URL, ACCESS_TOKEN
 # 获取日志记录器
 logger = get_logger('http_api')
+
+
+def _json_headers():
+    h = {"Content-Type": "application/json"}
+    if ACCESS_TOKEN:
+        h["Authorization"] = f"Bearer {ACCESS_TOKEN}"
+    return h
 
 def get_msg(message_id):
     """通过消息ID获取完整原始消息（可能包含非文本片段）"""
@@ -11,9 +18,7 @@ def get_msg(message_id):
     payload = json.dumps({
        "message_id": message_id
     })
-    headers = {
-       'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         return response.json()
@@ -29,9 +34,7 @@ def get_group_msg_history(group_id, message_seq=0, count=MAX_CONTEXT_LENGTH, rev
        "count": count,
        "reverseOrder": reverseOrder
     })
-    headers = {
-       'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         return response.json()
@@ -45,9 +48,7 @@ def get_group_list(no_cache=False):
     payload = json.dumps({
         "no_cache": no_cache
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         result = response.json()
@@ -70,9 +71,7 @@ def get_group_member_info(group_id, user_id, no_cache=True):
         "user_id": user_id,
         "no_cache": no_cache
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         result = response.json()
@@ -92,9 +91,7 @@ def set_group_ban(group_id, user_id, duration=60):
         "user_id": user_id,
         "duration": duration
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         return response.json()
@@ -109,9 +106,7 @@ def group_poke(group_id, user_id):
         "group_id": group_id,
         "user_id": user_id
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         return response.json()
@@ -134,9 +129,7 @@ def send_like(user_id: str, times: int = 1):
         "user_id": str(user_id),
         "times": times
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         return response.json()
@@ -151,9 +144,7 @@ def get_ai_characters(group_id: int = 0, chat_type: int = 0):
         "group_id": group_id,
         "chat_type": chat_type
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload, timeout=15)
         try:
@@ -175,7 +166,7 @@ def send_group_ai_record(group_id: int, character: str, text: str):
         "character": character,
         "text": text
     })
-    headers = { 'Content-Type': 'application/json' }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload, timeout=30)
         try:
@@ -203,9 +194,7 @@ def set_group_add_request(flag: str, approve: bool = True, reason: str = ''):
         "approve": approve,
         "reason": reason
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         result = response.json()
@@ -221,7 +210,7 @@ def set_friend_add_request(flag: str, approve: bool = True, reason: str = ''):
         "approve": approve,
         "reason": reason
     })
-    headers = { 'Content-Type': 'application/json' }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         result = response.json()
@@ -247,9 +236,7 @@ def set_group_card(group_id: int, user_id: int, card: str):
         "user_id": user_id,
         "card": card
     })
-    headers = {
-        'Content-Type': 'application/json'
-    }
+    headers = _json_headers()
     try:
         response = requests.request("POST", url, headers=headers, data=payload)
         result = response.json()
@@ -342,9 +329,7 @@ def send_private_file(user_id: str, file_path: str, file_name: str = None):
                 }
             ]
         })
-        headers = {
-            'Content-Type': 'application/json'
-        }
+        headers = _json_headers()
         response = requests.request("POST", url, headers=headers, data=payload)
         result = response.json()
         return result

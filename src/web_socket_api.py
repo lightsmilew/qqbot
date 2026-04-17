@@ -3,6 +3,7 @@ import json
 import sys
 import os
 import asyncio
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import random
 import base64
 import requests
@@ -33,6 +34,7 @@ from config import MASTER_BUSY_REPLY_HINT
 from config import MASTER_BUSY_REPLY_HINT_IN_CONTEXT
 from config import SUMMARY_MAX_CONTEXT_LENGTH
 from config import MAX_CONTEXT_LENGTH
+from config import ACCESS_TOKEN
 from modules.gift import gift_bot_available, gift_auto_claim_available
 # 获取日志记录器
 logger = get_logger('websocket')
@@ -41,6 +43,17 @@ logger = get_logger('websocket')
 _REPLY_ANCHOR_MSG_ID: ContextVar[Optional[str]] = ContextVar('_REPLY_ANCHOR_MSG_ID', default=None)
 # send_reply 未显式传入 reply_to_message_id 时使用上下文中的锚点
 _SEND_REPLY_ANCHOR_AUTO = object()
+
+
+def _websocket_uri_with_access_token(uri: str, token: Optional[str]) -> str:
+    """在 WebSocket URI 上合并 access_token 查询参数（与 NapCat / OneBot 正向 WS 常见约定一致）。"""
+    if not token:
+        return uri
+    parsed = urlparse(uri)
+    pairs = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "access_token"]
+    pairs.append(("access_token", token))
+    new_query = urlencode(pairs)
+    return urlunparse(parsed._replace(query=new_query))
 
 
 @asynccontextmanager
@@ -53,8 +66,9 @@ async def _reply_anchor_scope(message_id):
 
 
 class WebSocketAPI:
-    def __init__(self, uri, deepseek_api_key=None, doubao_api_key=None):
+    def __init__(self, uri, deepseek_api_key=None, doubao_api_key=None, access_token=None):
         self.uri = uri
+        self.access_token = access_token if access_token is not None else ACCESS_TOKEN
         self.connection = None
         self.master_user_id = MASTER_USER_ID  # 主人账号ID
         self.model_api = model_api.MODELAPI(deepseek_api_key=deepseek_api_key, doubao_api_key=doubao_api_key)
@@ -86,8 +100,9 @@ class WebSocketAPI:
     
     async def connect(self):
         # 使用WebSocket的keepalive机制
+        connect_uri = _websocket_uri_with_access_token(self.uri, self.access_token)
         self.connection = await websockets.connect(
-            self.uri,
+            connect_uri,
             ping_interval=60,  # 每60秒发送ping
             ping_timeout=10,   # ping超时时间
             close_timeout=10   # 关闭超时时间

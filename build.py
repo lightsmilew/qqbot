@@ -209,6 +209,9 @@ WEBSOCKET_URI = "ws://<your-websocket-host>:<port>"
 # Http API 配置
 HTTP_URL = "http://<your-http-host>:<port>"
 
+# OneBot / NapCat 等与 HTTP、WebSocket 共用的访问令牌；留空则不鉴权
+ACCESS_TOKEN = ""
+
 # DeepSeek API 配置
 DEEPSEEK_API_KEY = ""            # DeepSeek API Key（必填）
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"

@@ -45,6 +45,8 @@ def create_message_handler(ws_api_instance):
 if __name__ == "__main__":
     logger.info(f"🤖 启动QQ机器人...")
     logger.info(f"📡 WebSocket URI: {WEBSOCKET_URI}")
+    if ACCESS_TOKEN:
+        logger.info("🔑 已配置 OneBot 访问令牌（HTTP Bearer + WS access_token）")
     logger.info(f"👑 主人账号: {MASTER_USER_ID}")
     logger.info(f"💬 群聊统一会话: {'启用' if ENABLE_GROUP_CONVERSATION else '禁用'}")
     try:
@@ -56,9 +58,10 @@ if __name__ == "__main__":
         logger.warning(f"读取礼包模块配置失败: {e}")
     
     ws_api_instance = ws_api.WebSocketAPI(
-        uri=WEBSOCKET_URI, 
+        uri=WEBSOCKET_URI,
         deepseek_api_key=DEEPSEEK_API_KEY,
-        doubao_api_key=DOUBAO_API_KEY
+        doubao_api_key=DOUBAO_API_KEY,
+        access_token=ACCESS_TOKEN,
     )
     
     # 创建绑定实例的消息处理函数

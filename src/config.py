@@ -5,10 +5,14 @@
 """
 
 # WebSocket 配置
-WEBSOCKET_URI = "ws://120.48.44.110:3001"
+WEBSOCKET_URI = "ws://103.185.248.145:3001"
 
 # Http API 配置
-HTTP_URL = "http://120.48.44.110:3000"
+HTTP_URL = "http://103.185.248.145:3000"
+
+# OneBot / NapCat 等与 HTTP、WebSocket 共用的访问令牌；留空表示不鉴权。
+# HTTP 请求会带 Authorization: Bearer <ACCESS_TOKEN>；WebSocket 在 URI 上附加 access_token 查询参数。
+ACCESS_TOKEN = "11345"
 
 # DeepSeek API 配置
 DEEPSEEK_API_KEY = "sk-926cb69d2ef9457fa581fd6eb8fe9444"
