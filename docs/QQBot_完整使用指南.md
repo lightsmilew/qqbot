@@ -803,6 +803,7 @@ def cleanup_old_data(days: int = 30):  # 清理30天前的数据
 - 检查消息内容是否匹配触发词
 
 #### 8. `/music` 链接打不开或提示已失效
+- **多人同时打开或短时间点很多次**：内置服务已使用**多线程**处理请求；若仍卡顿，多为 QQ 音乐 `get_play_url` 接口变慢或被限流，稍后再试。旧版单线程时会出现「一个请求卡住、后面全部连不上」的现象。  
 - **已失效 / 无效**：token 超过 `MUSIC_PLAY_TOKEN_TTL_SECONDS` 或机器人已重启，请重新发送 `/music`。  
 - **无法访问域名或 IP**：确认 `MUSIC_WEB_PUBLIC_BASE` 与 `HTTP_URL` 主机是否一致（或你已手动改基址）；使用 HTTPS/独立域名时检查 DNS、证书与反代是否指向 **`MUSIC_WEB_BIND`:`MUSIC_WEB_PORT`**。  
 - **本机 80 绑定失败**（Windows）：以管理员运行，或改用高端口并同步把 `MUSIC_WEB_PUBLIC_BASE` 改为带端口（若用户直接访问该端口）。  

@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""音乐播放页：仅用路径中的随机 token 标识歌曲，songmid 与展示标题保存在进程内映射表。"""
+"""音乐播放页：仅用路径中的随机 token 标识歌曲；使用 ThreadingHTTPServer 避免并发访问时单线程阻塞。"""
 import html
 import re
 import secrets
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -267,39 +267,40 @@ class _MusicPageHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        parsed = urlparse(self.path)
-        path = (parsed.path or "/").rstrip("/") or "/"
+        try:
+            parsed = urlparse(self.path)
+            path = (parsed.path or "/").rstrip("/") or "/"
 
-        if path.startswith("/music/"):
-            token = path[7:]
-            if not token or "/" in token:
-                inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 无效</p>
+            if path.startswith("/music/"):
+                token = path[7:]
+                if not token or "/" in token:
+                    inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 无效</p>
 <p class="err-title">链接格式不正确</p>
 <p class="err">请使用机器人发送的完整播放链接。</p>"""
-                self._send(404, _music_doc("无效链接", inner))
-                return
+                    self._send(404, _music_doc("无效链接", inner))
+                    return
 
-            row = lookup_music_play(token)
-            if not row:
-                inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 已失效</p>
+                row = lookup_music_play(token)
+                if not row:
+                    inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 已失效</p>
 <p class="err-title">无法打开</p>
 <p class="err">链接无效或已过期，请在 QQ 中重新使用 /music 获取新链接。</p>"""
-                self._send(404, _music_doc("链接已失效", inner))
-                return
+                    self._send(404, _music_doc("链接已失效", inner))
+                    return
 
-            songmid, title = row
-            play_url = tl.get_play_url(songmid)
+                songmid, title = row
+                play_url = tl.get_play_url(songmid)
 
-            if not play_url:
-                inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 无法播放</p>
+                if not play_url:
+                    inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 无法播放</p>
 {_title_head_html(title)}
 <p class="err">暂时无法获取播放地址，可能受版权或接口限制。</p>
 <p class="note">请稍后在 QQ 中重新搜索同一首歌。</p>"""
-                self._send(200, _music_doc(_doc_tab_title(title), inner))
-                return
+                    self._send(200, _music_doc(_doc_tab_title(title), inner))
+                    return
 
-            esc_url = html.escape(play_url, quote=True)
-            inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 播放</p>
+                esc_url = html.escape(play_url, quote=True)
+                inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 播放</p>
 {_title_head_html(title)}
 <div class="player-shell">
 <audio id="player" controls playsinline src="{esc_url}"></audio>
@@ -314,27 +315,42 @@ class _MusicPageHandler(BaseHTTPRequestHandler):
   a.play().then(function () {{ h.hidden = true; }}).catch(function () {{ h.hidden = false; }});
 }})();
 </script>"""
-            self._send(200, _music_doc(_doc_tab_title(title), inner))
-            return
+                self._send(200, _music_doc(_doc_tab_title(title), inner))
+                return
 
-        if path == "/music":
-            inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 提示</p>
+            if path == "/music":
+                inner = f"""<p class="badge">{_MUSIC_ICON_SVG} 提示</p>
 <p class="err-title">缺少播放标识</p>
 <p class="err">请打开由 QQ 机器人发送的完整链接（路径末尾会带一串随机字符）。</p>"""
-            self._send(400, _music_doc("播放", inner))
-            return
+                self._send(400, _music_doc("播放", inner))
+                return
 
-        inner404 = f"""<p class="badge">{_MUSIC_ICON_SVG} 404</p>
+            inner404 = f"""<p class="badge">{_MUSIC_ICON_SVG} 404</p>
 <p class="err-title">未找到</p>
 <p class="err">该地址没有对应页面。</p>"""
-        self._send(404, _music_doc("未找到", inner404))
+            self._send(404, _music_doc("未找到", inner404))
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as e:
+            logger.error("音乐页请求处理异常: %s", e, exc_info=True)
+            try:
+                inner_err = """<p class="badge">错误</p>
+<p class="err-title">服务异常</p>
+<p class="err">请稍后重试；若多次出现请重启机器人进程。</p>"""
+                self._send(500, _music_doc("错误", inner_err))
+            except Exception:
+                pass
 
 
 def start_music_web_server(bind: str, port: int) -> threading.Thread:
     def run():
         try:
-            server = HTTPServer((bind, port), _MusicPageHandler)
-            logger.info("音乐网页服务监听 http://%s:%s/music/<token>", bind, port)
+            server = ThreadingHTTPServer((bind, port), _MusicPageHandler)
+            logger.info(
+                "音乐网页服务监听 http://%s:%s/music/<token>（多线程，避免并发请求互相阻塞）",
+                bind,
+                port,
+            )
             server.serve_forever()
         except OSError as e:
             logger.error("音乐网页服务启动失败（若使用 80 端口，Windows 上通常需要管理员权限）: %s", e)
