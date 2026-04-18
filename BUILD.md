@@ -124,7 +124,8 @@ cp config.example.py src/config.py
 # - WEBSOCKET_URI: 机器人平台 WebSocket 地址（示例：ws://<your-websocket-host>:<port>）
 # - HTTP_URL: HTTP API 地址（示例：http://<your-http-host>:<port>）
 # - MASTER_USER_ID: 主人账号（字符串）
-# 可选：DEEPSEEK_API_KEY、DOUBAO_*、GIFT_*（礼包模块开关）、ACCOUNT_COOKIE（QQ 音乐）
+# 可选：DEEPSEEK_API_KEY、DOUBAO_*、GIFT_*（礼包模块开关）
+# 音乐：MUSIC_WEB_PUBLIC_BASE、MUSIC_PLAY_TOKEN_TTL_SECONDS、MUSIC_WEB_BIND、MUSIC_WEB_PORT、ACCOUNT_COOKIE（详见 docs）
 ```
 
 ### 4. 启动运行

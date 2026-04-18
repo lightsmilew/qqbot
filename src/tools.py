@@ -340,14 +340,14 @@ def calculate_similarity(str1: str, str2: str) -> float:
     """
     return SequenceMatcher(None, str1.lower(), str2.lower()).ratio()
 
-def get_songmid(song_name: str):
-    """搜索歌曲并获取 songmid，通过相似度匹配找到最佳结果
-    
+def get_songmid(song_name: str) -> Optional[Tuple[str, str, str]]:
+    """搜索歌曲并获取 songmid，通过相似度匹配找到最佳结果。
+
     Args:
-        song_name: 歌曲名称
-    
+        song_name: 歌曲名称（用户输入）
+
     Returns:
-        songmid 字符串，如果失败返回 None
+        (songmid, 歌名, 歌手) 歌手可能为空字符串；失败返回 None
     """
     # 设置通用 headers（模拟浏览器）
     headers = {
@@ -374,16 +374,25 @@ def get_songmid(song_name: str):
                 similarity = calculate_similarity(song_name, item_name)
                 
                 logger.debug(f"候选歌曲: {item_name} (相似度: {similarity:.2%})")
-                
                 if similarity > best_similarity:
                     best_similarity = similarity
                     best_match = item
             
             if best_match:
-                songmid = best_match['mid']
-                matched_name = best_match.get('name', '')
-                logger.info(f"找到最佳匹配歌曲: {matched_name} (相似度: {best_similarity:.2%}), songmid: {songmid}")
-                return songmid
+                songmid = best_match["mid"]
+                name = (best_match.get("name") or "").strip()
+                singer_raw = best_match.get("singer")
+                if isinstance(singer_raw, list):
+                    singer = " / ".join(str(x).strip() for x in singer_raw if x).strip()
+                else:
+                    singer = (str(singer_raw).strip() if singer_raw is not None else "")
+                if not name:
+                    name = song_name.strip()
+                log_line = f"{name}--{singer}" if singer else name
+                logger.info(
+                    f"找到最佳匹配歌曲: {log_line} (相似度: {best_similarity:.2%}), songmid: {songmid}"
+                )
+                return songmid, name, singer
             else:
                 logger.warning(f"未找到匹配的歌曲: {song_name}")
                 return None

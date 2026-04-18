@@ -6,6 +6,7 @@ import web_socket_api as ws_api
 import asyncio
 from config import *
 from logger_config import get_logger
+from music_web_server import start_music_web_server
 
 # 获取日志记录器
 logger = get_logger('main')
@@ -57,6 +58,14 @@ if __name__ == "__main__":
     except Exception as e:
         logger.warning(f"读取礼包模块配置失败: {e}")
     
+    start_music_web_server(MUSIC_WEB_BIND, MUSIC_WEB_PORT)
+    logger.info(
+        "音乐网页: 对外链接前缀 %s （监听 %s:%s，请确保防火墙放行端口）",
+        MUSIC_WEB_PUBLIC_BASE,
+        MUSIC_WEB_BIND,
+        MUSIC_WEB_PORT,
+    )
+
     ws_api_instance = ws_api.WebSocketAPI(
         uri=WEBSOCKET_URI,
         deepseek_api_key=DEEPSEEK_API_KEY,

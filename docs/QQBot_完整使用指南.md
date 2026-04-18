@@ -179,6 +179,32 @@ python src/data/db_maintenance.py vacuum                   # VACUUM 压缩数据
 /draw 可爱猫娘头像，日系插画，高清，粉色调
 ```
 
+## 🎵 音乐（/music）
+
+### 功能说明
+- 根据歌名调用 QQ 音乐搜索接口，匹配最佳结果后，在 QQ 中回复**展示标题**与**网页播放链接**；在浏览器中打开链接即可播放（播放地址仍由服务端通过原有接口换取）。
+- 展示标题：有歌手时为 **`《歌名》--歌手`**（书名号包住歌名）；无歌手时为 **`《歌名》`**。
+- 用户可见的链接形态为 **`MUSIC_WEB_PUBLIC_BASE` + `/music/` + 随机 token**（默认与 `HTTP_URL` 同源主机，例如 `http://你的服务器IP/music/xxxx`），路径中**只有一段随机标识**；`songmid` 与展示标题保存在机器人进程内的内存映射中，**不出现在 URL 查询参数里**。
+- **token 默认有效期为 10 分钟**（由 `MUSIC_PLAY_TOKEN_TTL_SECONDS` 控制，单位秒）；过期后须重新发送 `/music` 获取新链接。机器人重启后未过期的映射也会丢失，旧链接将失效。
+
+### 命令
+```
+/music <歌名>
+/music 稻香
+/music 周杰伦 青花瓷
+```
+
+### 运行与访问
+- 启动 `python src/main.py` 时，内置 HTTP 在 **`MUSIC_WEB_BIND`:`MUSIC_WEB_PORT`** 上监听（默认 **`0.0.0.0:80`**），提供 `/music/<token>` 播放页。
+- **`MUSIC_WEB_PUBLIC_BASE`** 默认由 **`HTTP_URL` 解析出的 scheme + 主机名** 组成（不含 `HTTP_URL` 里的端口），只用于 **QQ 里显示的链接**，**不参与监听**。若对外使用独立域名或 HTTPS，请在 `config.py` 中**手动覆盖** `MUSIC_WEB_PUBLIC_BASE`，并由 **Nginx/Caddy** 等将公网流量反代到本机 **`http://<机器人所在机>:MUSIC_WEB_PORT`**。
+- Windows 下绑定 **80** 端口通常需要**以管理员身份运行**；也可改用高端口（如 `8080`），并把 `MUSIC_WEB_PUBLIC_BASE` 改为带端口的形式（如 `http://主机:8080`）。
+- **`ACCOUNT_COOKIE`**：在浏览器登录 [y.qq.com](https://y.qq.com) 后复制 Cookie，用于搜索与获取播放链接；留空则 `/music` 不可用。
+
+### 本机部署（QQ 机器人与浏览器在同一台电脑）
+- 浏览器访问 **`http://127.0.0.1:<端口>/music/<token>`** 时，端口须与 **`MUSIC_WEB_PORT`** 一致；省略端口时浏览器默认 **80**。
+- 若 QQ 里链接打不开本机页面：把 **`MUSIC_WEB_PUBLIC_BASE`** 改成你本机能访问的基址（例如 **`http://127.0.0.1:8080`**），并与 **`MUSIC_WEB_PORT`** 一致；或使用自定义域名时在 **hosts** 指向本机并配置 **HTTPS 反代** 到机器人进程所在端口。
+- 启动后请看日志是否出现 **「音乐网页服务监听」**；若出现 **「音乐网页服务启动失败」**，多为 **端口权限或占用**。
+
 ## 🎛️ 触发词配置系统
 
 ### 触发方式
@@ -536,7 +562,7 @@ python src/data/db_maintenance.py vacuum --db-path qqbot_sessions.db
 ### 权限分级
 - **👑 主人 (master)**：拥有所有权限；可执行管理员/配置类命令（如 `/trigger`、`/group`、`/admin`、`/manager`、`/replymode`、`/voices` 等）。
 - **⚡ 管理员 (admin)**：内容管理权限；可执行 `/word`（违禁词）、`/blacklist`（黑名单）、`/mute`/`/unmute`（禁言）、`/banned`（违禁图片）、`/violations`、`/recall`（`/recalls` 同义）、`/filter stats` 等。
-- **👤 普通用户**：可使用会话类与基础功能命令（如 `/clear`、`/sessions`、`/stats`、`/new`、`/draw`、`/donate`）。
+- **👤 普通用户**：可使用会话类与基础功能命令（如 `/clear`、`/sessions`、`/stats`、`/new`、`/draw`、`/donate`、`/music`）。
 
 主人账号由 `config.py` 中的 `MASTER_USER_ID` 指定；管理员用户由主人通过 `/manager add` 添加。
 
@@ -682,7 +708,14 @@ GIFT_MODULE_ENABLED = True
 GIFT_BOT_COMMANDS_ENABLED = True
 GIFT_AUTO_CLAIM_ENABLED = True
 
-# 音乐功能：QQ 音乐 Cookie（/music 等），从浏览器复制
+# 音乐：内置播放页与 /music 外链（详见上文「音乐（/music）」）；默认由 HTTP_URL 推导，也可手动改
+from urllib.parse import urlparse as _music_public_url_parse
+_music_pu = _music_public_url_parse(HTTP_URL)
+MUSIC_WEB_PUBLIC_BASE = f"{_music_pu.scheme or 'http'}://{_music_pu.hostname or '127.0.0.1'}"
+MUSIC_PLAY_TOKEN_TTL_SECONDS = 600                 # 播放链接中 token 有效期（秒），默认 10 分钟
+MUSIC_WEB_BIND = "0.0.0.0"
+MUSIC_WEB_PORT = 80
+# QQ 音乐 Cookie（/music 搜索与取链），从浏览器复制
 ACCOUNT_COOKIE = ""
 
 # 管理员群聊配置
@@ -693,6 +726,11 @@ DEFAULT_ADMIN_GROUPS = [
     }
 ]
 ```
+
+### 音乐模块说明
+
+- 依赖 **`ACCOUNT_COOKIE`**；对外链接默认与 **`HTTP_URL` 同源主机**（`MUSIC_WEB_PUBLIC_BASE`）；实际页面由 **`MUSIC_WEB_BIND`:`MUSIC_WEB_PORT`** 提供。  
+- 若使用独立域名或 HTTPS：手动设置 `MUSIC_WEB_PUBLIC_BASE`，并检查 DNS、证书与反代是否指向机器人所在主机与端口。
 
 ### 礼包模块说明
 
@@ -763,6 +801,12 @@ def cleanup_old_data(days: int = 30):  # 清理30天前的数据
 - 使用 `/trigger info` 检查配置
 - 确认触发方式已启用
 - 检查消息内容是否匹配触发词
+
+#### 8. `/music` 链接打不开或提示已失效
+- **已失效 / 无效**：token 超过 `MUSIC_PLAY_TOKEN_TTL_SECONDS` 或机器人已重启，请重新发送 `/music`。  
+- **无法访问域名或 IP**：确认 `MUSIC_WEB_PUBLIC_BASE` 与 `HTTP_URL` 主机是否一致（或你已手动改基址）；使用 HTTPS/独立域名时检查 DNS、证书与反代是否指向 **`MUSIC_WEB_BIND`:`MUSIC_WEB_PORT`**。  
+- **本机 80 绑定失败**（Windows）：以管理员运行，或改用高端口并同步把 `MUSIC_WEB_PUBLIC_BASE` 改为带端口（若用户直接访问该端口）。  
+- **能打开页但无声音**：检查 `ACCOUNT_COOKIE` 是否过期；QQ 音乐接口版权限制时也会取不到播放地址。
 
 ### 调试方法
 1. 查看控制台日志输出

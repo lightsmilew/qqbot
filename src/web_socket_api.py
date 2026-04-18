@@ -3,7 +3,7 @@ import json
 import sys
 import os
 import asyncio
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 import random
 import base64
 import requests
@@ -35,6 +35,8 @@ from config import MASTER_BUSY_REPLY_HINT_IN_CONTEXT
 from config import SUMMARY_MAX_CONTEXT_LENGTH
 from config import MAX_CONTEXT_LENGTH
 from config import ACCESS_TOKEN
+from config import MUSIC_WEB_PUBLIC_BASE
+from music_web_server import register_music_play
 from modules.gift import gift_bot_available, gift_auto_claim_available
 # 获取日志记录器
 logger = get_logger('websocket')
@@ -2506,7 +2508,7 @@ class WebSocketAPI:
 /sessions context - 查看当前会话上下文（生成图片）
 /stats - 查看会话统计
 /draw <提示词> - 生成图片
-/music <歌名> - 搜索并发送音乐
+/music <歌名> - 搜索并发送网页播放链接
 /summary [群号] [条数] - 群聊消息总结"""
             
             if is_admin:
@@ -2621,7 +2623,7 @@ class WebSocketAPI:
             elif category == 'music':
                 help_text = """🎵 音乐搜索：
                 
-/music <歌名> - 搜索并发送音乐
+/music <歌名> - 搜索并发送网页播放链接（路径中仅一段随机标识，约 10 分钟有效）
 
 示例：
 /music 稻香
@@ -3522,21 +3524,33 @@ class WebSocketAPI:
             # 发送搜索中的提示
             await self.send_reply(user_id, f" 小喵全力搜索中...", group_id)
             
-            # 使用异步方式搜索歌曲并获取 songmid（不阻塞其他消息处理）
+            # 使用异步方式搜索歌曲并获取 songmid、歌名、歌手（不阻塞其他消息处理）
             loop = asyncio.get_event_loop()
-            songmid = await loop.run_in_executor(None, tl.get_songmid, song_name)
-            if not songmid:
+            search_result = await loop.run_in_executor(None, tl.get_songmid, song_name)
+            if not search_result:
                 await self.send_reply(user_id, f"未找到相关歌曲哦~", group_id)
                 return
-            
-            # 使用异步方式获取播放链接（不阻塞其他消息处理）
+            songmid, matched_name, singer = search_result
+
+            # 使用异步方式获取播放链接（与原先相同接口；用于校验是否可播）
             play_url = await loop.run_in_executor(None, tl.get_play_url, songmid)
             if not play_url:
                 await self.send_reply(user_id, f"该歌曲版权受限，小喵也无能为力~", group_id)
                 return
-            
-            # 发送语音消息
-            await self.send_record(user_id, play_url, group_id)
+
+            if singer:
+                title_for_link = f"《{matched_name}》--{singer}"
+            else:
+                title_for_link = f"《{matched_name}》"
+
+            token = register_music_play(songmid, title_for_link)
+            base = MUSIC_WEB_PUBLIC_BASE.rstrip("/")
+            page_url = f"{base}/music/{token}"
+            await self.send_reply(
+                user_id,
+                f"{title_for_link}\n{page_url}",
+                group_id,
+            )
             
         except Exception as e:
             logger.error(f"处理音乐命令失败: {e}", exc_info=True)

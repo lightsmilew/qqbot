@@ -209,6 +209,14 @@ WEBSOCKET_URI = "ws://<your-websocket-host>:<port>"
 # Http API 配置
 HTTP_URL = "http://<your-http-host>:<port>"
 
+# 音乐网页：/music 回复中的外链前缀（不要末尾 /）；默认与 HTTP_URL 同源主机
+from urllib.parse import urlparse as _cfg_music_parse_http
+_cfg_music_pu = _cfg_music_parse_http(HTTP_URL)
+MUSIC_WEB_PUBLIC_BASE = f"{_cfg_music_pu.scheme or 'http'}://{_cfg_music_pu.hostname or '127.0.0.1'}"
+MUSIC_PLAY_TOKEN_TTL_SECONDS = 600      # 播放链接 token 有效期（秒），默认 10 分钟
+MUSIC_WEB_BIND = "0.0.0.0"
+MUSIC_WEB_PORT = 80                     # Windows 绑定 80 常需管理员权限
+
 # OneBot / NapCat 等与 HTTP、WebSocket 共用的访问令牌；留空则不鉴权
 ACCESS_TOKEN = ""
 
@@ -281,7 +289,7 @@ GIFT_MODULE_ENABLED = True
 GIFT_BOT_COMMANDS_ENABLED = True        # /gift 命令
 GIFT_AUTO_CLAIM_ENABLED = True          # 每日定时领取已绑定礼包
 
-# 音乐功能（/music 等）使用的 QQ 音乐 Cookie，从浏览器复制；留空则相关功能可能不可用
+# 音乐功能使用的 QQ 音乐 Cookie，从浏览器 y.qq.com 登录后复制；留空则 /music 不可用
 ACCOUNT_COOKIE = ""
 '''
         

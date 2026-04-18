@@ -13,7 +13,7 @@
 - `MASTER_USER_ID`: 主人账号（字符串），用于权限控制  
 - 可选 API：`DEEPSEEK_API_KEY`、`DOUBAO_API_KEY/DOUBAO_MODEL/DOUBAO_BASE_URL`  
 - 礼包模块：`GIFT_MODULE_ENABLED`、`GIFT_BOT_COMMANDS_ENABLED`、`GIFT_AUTO_CLAIM_ENABLED`（仅 QQ `/gift` 与定时领取，无 Web）  
-- 音乐功能：`ACCOUNT_COOKIE`（QQ 音乐 Cookie，用于 `/music` 等）
+- 音乐功能（`/music`）：`ACCOUNT_COOKIE`（QQ 音乐 Cookie）；`MUSIC_WEB_PUBLIC_BASE` 默认由 **`HTTP_URL` 解析**（与 NapCat 同源主机）；可手动覆盖；`MUSIC_PLAY_TOKEN_TTL_SECONDS`（默认 600 秒）；`MUSIC_WEB_BIND` / `MUSIC_WEB_PORT`（默认 `0.0.0.0:80`）。详见 `docs/QQBot_完整使用指南.md`「音乐」一节。
 
 3) 其他常用项  
 - `ENABLE_GROUP_CONVERSATION`  

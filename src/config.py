@@ -3,12 +3,20 @@
 """
 机器人配置文件
 """
+from urllib.parse import urlparse as _music_public_url_parse
 
 # WebSocket 配置
 WEBSOCKET_URI = "ws://103.185.248.145:3001"
 
 # Http API 配置
 HTTP_URL = "http://103.185.248.145:3000"
+
+
+MUSIC_WEB_PUBLIC_BASE = "http://lightsmile.ink"
+# 播放链接中 token 的有效期（秒），默认 10 分钟
+MUSIC_PLAY_TOKEN_TTL_SECONDS = 600
+MUSIC_WEB_BIND = "0.0.0.0"
+MUSIC_WEB_PORT = 80
 
 # OneBot / NapCat 等与 HTTP、WebSocket 共用的访问令牌；留空表示不鉴权。
 # HTTP 请求会带 Authorization: Bearer <ACCESS_TOKEN>；WebSocket 在 URI 上附加 access_token 查询参数。
@@ -95,4 +103,4 @@ GIFT_BOT_COMMANDS_ENABLED = True
 GIFT_AUTO_CLAIM_ENABLED = True
 
 # 音乐配置
-ACCOUNT_COOKIE = "uin=1529182157; wxunionid=; music_ignore_pskey=202306271436Hn@vBj; euin=oK4ANK6Fow6k7z**; wxopenid=; ts_uid=7648677869; psrf_qqunionid=79760F38FF1A6C0DB8BAE7CD168A776B; tmeLoginType=2; psrf_qqrefresh_token=76780BD1B00B10791245CA2C118E0F1E; psrf_qqaccess_token=1D750A450C3AC113AC05AEDA0C18B95E; wxrefresh_token=; login_type=1; fqm_sessionid=0061cb05-6eec-4a42-8320-fe7ee3bbae8f; psrf_musickey_createtime=1768122386; qqmusic_key=Q_H_L_63k3N0nXIgQdbHgftJCQBqDkU1-pTy16_m874Q8ACLYZlPYnEH4DuAif_xmDGqgb_EOKu1F_GZR5momXbx4dC12VU; qm_keyst=Q_H_L_63k3N0nXIgQdbHgftJCQBqDkU1-pTy16_m874Q8ACLYZlPYnEH4DuAif_xmDGqgb_EOKu1F_GZR5momXbx4dC12VU; ts_last=y.qq.com/; ptcz=7453489a9cb7c2b579af0ac5e4735b2e06d949627dfbcdd75277115fbe72a1f2; psrf_access_token_expiresAt=1773306386; pgv_info=ssid=s8862326280; RK=g1BKSiFEUV; _qpsvr_localtk=0.3001991983147009; pgv_pvid=8100320808; psrf_qqopenid=40AF47187EA21025C4B405DF3151C4C6; fqm_pvqid=29ac895f-32af-4772-a704-614867c19262"
+ACCOUNT_COOKIE = "RK=G6BfIcyh1S; ts_uid=4767422176; fqm_pvqid=4b63bbed-caa6-4486-9ee4-bce142177a13; pgv_pvid=5361459300; psrf_qqunionid=18C9A995483F7391305D381921C6B770; ts_last=y.qq.com/; psrf_access_token_expiresAt=1781683222; psrf_qqopenid=D63C573E578C2DC3B0B581DEFBF5171F; music_ignore_pskey=202306271436Hn@vBj; psrf_qqaccess_token=C47BB8B466601459EC33F19B5F6F9F92; wxunionid=; login_type=1; wxrefresh_token=; tmeLoginType=2; euin=oicA7wok7e-koz**; qqmusic_key=Q_H_L_63k3NBy7vGFOfxqKLq_HhROqC4yMdeLcxg-5VS2CXaP062_vNdEiDFHGAYMjqmRYFHRxxEcUhRLO4ta4ISmQa34zjOzsvcg; wxopenid=; fqm_sessionid=50f8e5ed-c87d-42f7-b647-71a8d70238da; psrf_musickey_createtime=1776499222; _qpsvr_localtk=0.7641417197346142; pgv_info=ssid=s9434280650; psrf_qqrefresh_token=25F5FC2D991CB0CEEB5D828698DE7313; ptcz=464dbe6c8a5fb0372c06ac58989f2bf6ee5054afe6a08b2271aec3a33cb11685; qm_keyst=Q_H_L_63k3NBy7vGFOfxqKLq_HhROqC4yMdeLcxg-5VS2CXaP062_vNdEiDFHGAYMjqmRYFHRxxEcUhRLO4ta4ISmQa34zjOzsvcg; uin=3826354253"
