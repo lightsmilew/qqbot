@@ -245,44 +245,6 @@ def set_group_card(group_id: int, user_id: int, card: str):
         logger.error(f"设置群名片失败: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
 
-def claim_gift(gift_url: str):
-    """领取礼包
-    
-    Args:
-        gift_url: 完整的礼包URL（包含openid等所有参数）
-    
-    Returns:
-        API响应结果，格式: {"ret": int, "msg": str}
-        ret: 0 表示成功，1 表示已领取过或未绑定账号，其他值表示失败
-    """
-    try:
-        response = requests.get(gift_url, timeout=10)
-        # 尝试解析JSON响应（无论状态码是什么）
-        try:
-            result = response.json()
-            response.close()
-            return result
-        except (ValueError, requests.exceptions.JSONDecodeError):
-            # 无法解析为JSON，根据状态码判断
-            response.close()
-            if response.status_code == 200:
-                # 状态码200但无法解析JSON，可能是已领取过
-                logger.warning(f"领取礼包: HTTP状态码 200，但无法解析JSON, URL: {gift_url}")
-                return {"ret": 1, "msg": "已领取过"}
-            else:
-                logger.warning(f"领取礼包失败: HTTP状态码 {response.status_code}，且无法解析JSON, URL: {gift_url}")
-                return {"ret": -1, "msg": f"请求失败: HTTP {response.status_code}"}
-            
-    except requests.exceptions.Timeout:
-        logger.error(f"领取礼包失败: 请求超时, URL: {gift_url}")
-        return {"ret": -1, "msg": "请求超时，请稍后再试"}
-    except requests.exceptions.RequestException as e:
-        logger.error(f"领取礼包失败: 网络请求异常, URL: {gift_url}, 错误: {e}", exc_info=True)
-        return {"ret": -1, "msg": f"网络请求失败: {str(e)}"}
-    except Exception as e:
-        logger.error(f"领取礼包失败: 未知错误, URL: {gift_url}, 错误: {e}", exc_info=True)
-        return {"ret": -1, "msg": f"请求失败: {str(e)}"}
-
 def send_private_file(user_id: str, file_path: str, file_name: str = None):
     """发送文件到私聊
     

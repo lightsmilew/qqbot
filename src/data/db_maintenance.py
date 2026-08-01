@@ -104,9 +104,6 @@ def show_database_stats():
         cursor.execute("SELECT COUNT(*) FROM violations WHERE violation_type = 'recall'")
         recalls_count = cursor.fetchone()[0]
 
-        cursor.execute("SELECT COUNT(*) FROM gift_bindings WHERE is_active = 1")
-        gift_bindings_count = cursor.fetchone()[0]
-
         # 数据库文件大小（与 DatabaseManager 使用的路径一致）
         db_path = getattr(db, "db_path", None) or "qqbot_sessions.db"
         db_size = os.path.getsize(db_path) if db_path and os.path.exists(db_path) else 0
@@ -130,7 +127,6 @@ def show_database_stats():
         print(f"活跃会话: {active_session_count}")
         print(f"总消息数: {message_count}")
         print(f"拉图图片文件缓存数量: {image_cache_count}（目录由 config.IMAGE_CACHE_DIR 指定）")
-        print(f"礼包绑定 gift_bindings(有效): {gift_bindings_count}")
         print(f"黑名单(有效): {blacklist_count}")
         print(f"违禁词(有效): {banned_words_count}")
         print(f"违禁图片(有效): {banned_images_count}")

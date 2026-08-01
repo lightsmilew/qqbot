@@ -283,12 +283,6 @@ DEFAULT_ADMIN_GROUPS = [
     # },
 ]
 
-# 礼包模块（仅 QQ 指令 /gift 与定时自动领取；无 Web 端）
-# GIFT_MODULE_ENABLED 为 False 时，下面两项均不生效
-GIFT_MODULE_ENABLED = True
-GIFT_BOT_COMMANDS_ENABLED = True        # /gift 命令
-GIFT_AUTO_CLAIM_ENABLED = True          # 每日定时领取已绑定礼包
-
 # 音乐功能使用的 QQ 音乐 Cookie，从浏览器 y.qq.com 登录后复制；留空则 /music 不可用
 ACCOUNT_COOKIE = ""
 '''

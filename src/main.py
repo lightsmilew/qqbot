@@ -50,13 +50,6 @@ if __name__ == "__main__":
         logger.info("🔑 已配置 OneBot 访问令牌（HTTP Bearer + WS access_token）")
     logger.info(f"👑 主人账号: {MASTER_USER_ID}")
     logger.info(f"💬 群聊统一会话: {'启用' if ENABLE_GROUP_CONVERSATION else '禁用'}")
-    try:
-        from modules.gift import gift_bot_available, gift_auto_claim_available
-        logger.info(
-            f"🎁 礼包模块: 机器人指令={gift_bot_available()} 定时领取={gift_auto_claim_available()}"
-        )
-    except Exception as e:
-        logger.warning(f"读取礼包模块配置失败: {e}")
     
     start_music_web_server(MUSIC_WEB_BIND, MUSIC_WEB_PORT)
     logger.info(

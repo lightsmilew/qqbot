@@ -94,13 +94,5 @@ DEFAULT_ADMIN_GROUPS = [
     }
 ]
 
-# 礼包模块（数据库表仍保留；关闭后对应能力不可用）
-# GIFT_MODULE_ENABLED：总开关，为 False 时下面两项均不生效
-# GIFT_BOT_COMMANDS_ENABLED：QQ 指令 /gift
-# GIFT_AUTO_CLAIM_ENABLED：每日定时自动领取全部绑定
-GIFT_MODULE_ENABLED = True
-GIFT_BOT_COMMANDS_ENABLED = True
-GIFT_AUTO_CLAIM_ENABLED = True
-
 # 音乐配置
 ACCOUNT_COOKIE = "RK=G6BfIcyh1S; ts_uid=4767422176; fqm_pvqid=4b63bbed-caa6-4486-9ee4-bce142177a13; pgv_pvid=5361459300; psrf_qqunionid=18C9A995483F7391305D381921C6B770; ts_last=y.qq.com/; psrf_access_token_expiresAt=1781683222; psrf_qqopenid=D63C573E578C2DC3B0B581DEFBF5171F; music_ignore_pskey=202306271436Hn@vBj; psrf_qqaccess_token=C47BB8B466601459EC33F19B5F6F9F92; wxunionid=; login_type=1; wxrefresh_token=; tmeLoginType=2; euin=oicA7wok7e-koz**; qqmusic_key=Q_H_L_63k3NBy7vGFOfxqKLq_HhROqC4yMdeLcxg-5VS2CXaP062_vNdEiDFHGAYMjqmRYFHRxxEcUhRLO4ta4ISmQa34zjOzsvcg; wxopenid=; fqm_sessionid=50f8e5ed-c87d-42f7-b647-71a8d70238da; psrf_musickey_createtime=1776499222; _qpsvr_localtk=0.7641417197346142; pgv_info=ssid=s9434280650; psrf_qqrefresh_token=25F5FC2D991CB0CEEB5D828698DE7313; ptcz=464dbe6c8a5fb0372c06ac58989f2bf6ee5054afe6a08b2271aec3a33cb11685; qm_keyst=Q_H_L_63k3NBy7vGFOfxqKLq_HhROqC4yMdeLcxg-5VS2CXaP062_vNdEiDFHGAYMjqmRYFHRxxEcUhRLO4ta4ISmQa34zjOzsvcg; uin=3826354253"

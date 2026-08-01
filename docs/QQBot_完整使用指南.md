@@ -13,8 +13,6 @@ QQBot/
 │   ├── web_socket_api.py       # WebSocket 消息处理（对接 NapCat 等）
 │   ├── model_api.py            # 模型与 AI 逻辑封装
 │   ├── session_manager.py      # 会话管理
-│   ├── modules/
-│   │   └── gift/               # 礼包模块：/gift 指令、定时自动领取（开关见 config）
 │   ├── data/
 │   │   ├── database.py         # 数据库管理
 │   │   └── db_maintenance.py   # 数据库维护工具
@@ -703,11 +701,6 @@ ALLOWED_USER_IDS = []               # 启用按用户ID触发时的白名单
 ENABLE_CONTENT_FILTER = True
 ENABLE_IMAGE_FILTER = True
 
-# 礼包模块（仅 QQ 内 /gift 与每日定时领取；无 Web 管理端与邮箱注册）
-GIFT_MODULE_ENABLED = True
-GIFT_BOT_COMMANDS_ENABLED = True
-GIFT_AUTO_CLAIM_ENABLED = True
-
 # 音乐：内置播放页与 /music 外链（详见上文「音乐（/music）」）；默认由 HTTP_URL 推导，也可手动改
 from urllib.parse import urlparse as _music_public_url_parse
 _music_pu = _music_public_url_parse(HTTP_URL)
@@ -731,13 +724,6 @@ DEFAULT_ADMIN_GROUPS = [
 
 - 依赖 **`ACCOUNT_COOKIE`**；对外链接默认与 **`HTTP_URL` 同源主机**（`MUSIC_WEB_PUBLIC_BASE`）；实际页面由 **`MUSIC_WEB_BIND`:`MUSIC_WEB_PORT`** 提供。  
 - 若使用独立域名或 HTTPS：手动设置 `MUSIC_WEB_PUBLIC_BASE`，并检查 DNS、证书与反代是否指向机器人所在主机与端口。
-
-### 礼包模块说明
-
-- 在 `config.py` 中通过 `GIFT_MODULE_ENABLED` 总开关及 `GIFT_BOT_COMMANDS_ENABLED`、`GIFT_AUTO_CLAIM_ENABLED` 控制。  
-- **QQ 指令**：使用 `/gift` 绑定 URL、列表、领取等（帮助菜单中不展示该命令；直接发送 `/gift` 可查看用法）。  
-- **定时任务**：开启 `GIFT_AUTO_CLAIM_ENABLED` 后，将在每天固定时间尝试自动领取库中已绑定的礼包。  
-- 本项目**不包含**礼包 Web 页面、邮箱验证码注册或 Flask 服务；仅需运行 `python src/main.py`。
 
 ### 会话配置
 ```python

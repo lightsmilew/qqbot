@@ -1,25 +1,114 @@
 ## QQBot
 
-简要说明：详细功能与使用说明已迁移至 `docs/`，本文档主要介绍配置、启动与部署脚本用法。
+基于 OneBot / NapCat 的 QQ 机器人：通过 WebSocket 收消息、HTTP API 发消息，内置「小喵（猫娘）」AI 对话，并提供群管与内容安全相关能力。
+
+### 主要能力
+
+- **AI 对话**：DeepSeek 对话；可选豆包识图 / 绘图；私聊与群聊会话、上下文记忆；群聊可统一会话
+- **触发与命令**：@ / 关键词 / `/` 命令触发；主人可运行时调整触发词
+- **群管与过滤**：黑名单、违禁词 / 违禁图、违规与撤回记录；管理员群与管理员用户分级权限
+- **群聊辅助**：引用回复；主人被 @ 且超时未发言时，可代为接话并说明「主人在忙」
+- **音乐**：`/music` 搜索并生成带时效的网页播放链接（依赖 QQ 音乐 Cookie）
+- **运维**：SQLite 会话库、图片缓存、日志与数据库维护工具；支持打包分发与部署脚本
+
+详细功能与命令说明见 `docs/QQBot_完整使用指南.md`。本文档侧重 **配置、启动与部署**。  
+**说明：仓库内示例或历史配置中的 API Key 均已失效，请自行填写有效密钥。**
 
 ### 配置
 
 1) 复制配置示例  
-- 将打包目录中的 `config.example.py` 复制为 `src/config.py`。
+- 将打包目录中的 `config.example.py` 复制为 `src/config.py`（开发环境也可直接编辑仓库内的 `src/config.py`）。
 
-2) 填写必要配置项（示例占位，按实际修改）  
-- `WEBSOCKET_URI`: 机器人平台 WebSocket 地址，例如 `ws://<your-websocket-host>:<port>`  
-- `HTTP_URL`: HTTP API 服务地址，例如 `http://<your-http-host>:<port>`  
-- `MASTER_USER_ID`: 主人账号（字符串），用于权限控制  
-- 可选 API：`DEEPSEEK_API_KEY`、`DOUBAO_API_KEY/DOUBAO_MODEL/DOUBAO_BASE_URL`  
-- 礼包模块：`GIFT_MODULE_ENABLED`、`GIFT_BOT_COMMANDS_ENABLED`、`GIFT_AUTO_CLAIM_ENABLED`（仅 QQ `/gift` 与定时领取，无 Web）  
-- 音乐功能（`/music`）：`ACCOUNT_COOKIE`（QQ 音乐 Cookie）；`MUSIC_WEB_PUBLIC_BASE` 默认由 **`HTTP_URL` 解析**（与 NapCat 同源主机）；可手动覆盖；`MUSIC_PLAY_TOKEN_TTL_SECONDS`（默认 600 秒）；`MUSIC_WEB_BIND` / `MUSIC_WEB_PORT`（默认 `0.0.0.0:80`）。详见 `docs/QQBot_完整使用指南.md`「音乐」一节。
+2) 至少填写：`WEBSOCKET_URI`、`HTTP_URL`、`MASTER_USER_ID`、`DEEPSEEK_API_KEY`；音乐功能另需 `ACCOUNT_COOKIE`。
 
-3) 其他常用项  
-- `ENABLE_GROUP_CONVERSATION`  
-- `TRIGGER_WORDS`、`ENABLE_AT_TRIGGER/KEYWORD_TRIGGER/COMMAND_TRIGGER`  
-- **主人在忙代为回复**（群聊）：`ENABLE_MASTER_BUSY_AUTO_REPLY`、`MASTER_BUSY_REPLY_TIMEOUT_SECONDS` 及 `MASTER_BUSY_REPLY_*` 提示文案（见 `docs/QQBot_完整使用指南.md`）  
-- AI 人设固定为「小喵（猫娘）」，提示词在 `src/model_api.py` 的 `XIAOMIAO_SYSTEM_PROMPT`；主人显示名用 `MASTER_USER_CARD`
+#### `config.py` 配置项说明
+
+**连接与鉴权**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `WEBSOCKET_URI` | 机器人平台 WebSocket 地址，例如 `ws://<host>:3001` |
+| `HTTP_URL` | OneBot / NapCat HTTP API 地址，例如 `http://<host>:3000` |
+| `ACCESS_TOKEN` | 与平台共用的访问令牌；留空表示不鉴权。HTTP 请求带 `Authorization: Bearer`；WebSocket 在 URI 上附加 `access_token` |
+
+**AI / 模型**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `DEEPSEEK_API_KEY` | DeepSeek API Key（对话等能力依赖） |
+| `DEEPSEEK_BASE_URL` | DeepSeek API 基础 URL，默认 `https://api.deepseek.com` |
+| `DOUBAO_API_KEY` | 豆包 API Key（识图 / 绘图，可选） |
+| `DOUBAO_BASE_URL` | 豆包 API 基础 URL |
+| `DOUBAO_MODEL` | 豆包识图模型名 |
+| `DOUBAO_IMAGE_MODEL` | 豆包文生图模型名 |
+
+AI 人设固定为「小喵（猫娘）」，提示词在 `src/model_api.py` 的 `XIAOMIAO_SYSTEM_PROMPT`。
+
+**主人与权限**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `MASTER_USER_ID` | 主人 QQ 号（字符串），拥有全部管理权限 |
+| `MASTER_USER_CARD` | 主人显示名（写入 AI 提示词中的称呼） |
+| `DEFAULT_ADMIN_GROUPS` | 默认管理员群聊列表，每项含 `group_id`、`group_name`；也可运行时用 `/admin` 管理 |
+
+**群聊会话**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `ENABLE_GROUP_CONVERSATION` | 是否启用群聊统一会话（同群共享上下文） |
+| `MAX_CONTEXT_LENGTH` | 普通对话保留的最大上下文条数 |
+| `SUMMARY_MAX_CONTEXT_LENGTH` | `/summary` 等总结功能使用的上下文条数上限 |
+
+**主人在忙代为回复（仅群聊）**
+
+当消息 @ 到主人且超时内主人未在该群发言时，由机器人代为接话并说明主人在忙。详见 `docs/QQBot_完整使用指南.md`。
+
+| 配置项 | 说明 |
+| --- | --- |
+| `ENABLE_MASTER_BUSY_AUTO_REPLY` | 是否启用 |
+| `MASTER_BUSY_REPLY_TIMEOUT_SECONDS` | 等待主人发言的秒数，超时后触发代回 |
+| `MASTER_BUSY_REPLY_HINT` | 会话尚未写入该条用户消息时，附给大模型的提示 |
+| `MASTER_BUSY_REPLY_HINT_IN_CONTEXT` | 会话已包含该条消息时，只追加本说明（避免重复贴全文） |
+| `MASTER_BUSY_REPLY_TEXT` | 大模型或发送失败时的备用一句 |
+
+**触发词**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `TRIGGER_WORDS` | 关键词触发词列表（如 `["小喵"]`）；运行时也可用 `/trigger` 增删 |
+| `ENABLE_AT_TRIGGER` | 是否启用 @ 机器人触发 |
+| `ENABLE_KEYWORD_TRIGGER` | 是否启用关键词触发 |
+| `ENABLE_COMMAND_TRIGGER` | 是否启用 `/` 命令触发 |
+| `ENABLE_USER_ID_TRIGGER` | 是否仅允许白名单用户触发回复 |
+| `ALLOWED_USER_IDS` | 启用按用户 ID 触发时的白名单 |
+
+**内容过滤**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `ENABLE_CONTENT_FILTER` | 是否启用文本等内容过滤（主要在管理员群聊生效） |
+| `ENABLE_IMAGE_FILTER` | 是否启用违禁图片过滤 |
+
+**数据库与图片缓存**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `DATABASE_PATH` | SQLite 数据库文件路径，默认 `qqbot_sessions.db` |
+| `IMAGE_CACHE_DIR` | 拉图还原用的图片缓存目录（相对项目根），默认 `cache/images` |
+| `IMAGE_CACHE_RETENTION_DAYS` | 图片缓存保留天数；与 `/push delete logs`、日志清理联动 |
+
+**音乐（`/music`）**
+
+| 配置项 | 说明 |
+| --- | --- |
+| `ACCOUNT_COOKIE` | QQ 音乐 Cookie（从浏览器 `y.qq.com` 登录后复制）；留空则 `/music` 不可用 |
+| `MUSIC_WEB_PUBLIC_BASE` | QQ 里展示的播放页外链前缀（不要末尾 `/`）。示例配置可由 `HTTP_URL` 解析同源主机；也可手动写成域名（如 `http://example.com`） |
+| `MUSIC_PLAY_TOKEN_TTL_SECONDS` | 播放链接 token 有效期（秒），默认 `600` |
+| `MUSIC_WEB_BIND` | 内置播放页监听地址，默认 `0.0.0.0` |
+| `MUSIC_WEB_PORT` | 内置播放页端口，默认 `80`（Windows 绑 80 常需管理员） |
+
+更细的音乐部署说明见 `docs/QQBot_完整使用指南.md`「音乐」一节。
 
 ### 消息回复形态（群 / 私聊）
 
